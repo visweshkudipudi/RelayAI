@@ -15,8 +15,10 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -30,7 +32,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var overlayBadge: TextView
+    private lateinit var a11yBadge: TextView
     private lateinit var notifBadge: TextView
+    private lateinit var captureMetaText: TextView
+    private lateinit var capturePreviewText: TextView
+    private lateinit var pasteStatusText: TextView
     private lateinit var appsContainer: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         )
         headerRow.addView(
             TextView(this).apply {
-                text = "M1 BUBBLE"
+                text = "M2 BRIDGE"
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#00F5D4"))
@@ -104,7 +110,7 @@ class MainActivity : AppCompatActivity() {
 
         content.addView(
             TextView(this).apply {
-                text = "Floating bridge over Gemini, Claude, and ChatGPT. Milestone 1 verifies the bubble overlay and app launcher."
+                text = "Reads visible chat strictly inside Gemini, Claude, and ChatGPT, scrubs secrets locally, and auto-pastes into the target app with clipboard backup."
                 textSize = 13f
                 setTextColor(Color.parseColor("#94A3B8"))
                 setPadding(0, 0, 0, dp(16))
@@ -139,15 +145,14 @@ class MainActivity : AppCompatActivity() {
         statusRow.addView(statusText)
         content.addView(statusRow)
 
-        // Primary Bubble Controls
+        // Bubble Action Row
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(18)) }
+            ).apply { setMargins(0, 0, 0, dp(16)) }
         }
-
         val btnStart = createActionButton("▶  Start Bubble", "#7C3AED", "#A78BFA") {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Enable Display Over Other Apps first", Toast.LENGTH_SHORT).show()
@@ -160,7 +165,6 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
                 .apply { setMargins(0, 0, dp(6), 0) }
         }
-
         val btnStop = createActionButton("■  Stop", "#161E2E", "#334155") {
             stopService(Intent(this, RelayOverlayService::class.java))
             refreshUI()
@@ -168,18 +172,26 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f)
                 .apply { setMargins(dp(6), 0, 0, 0) }
         }
-
         actionRow.addView(btnStart)
         actionRow.addView(btnStop)
         content.addView(actionRow)
 
         // Permissions Card
-        val permCard = createCard("Milestone 1 Permissions")
+        val permCard = createCard("Permissions & Setup")
         val overlayRow = createStatusRow("Display Over Other Apps", "Required for floating bubble") {
             openOverlayPermission()
         }
         overlayBadge = overlayRow.second
         permCard.addView(overlayRow.first)
+
+        val a11yRow = createStatusRow(
+            "Accessibility Context Bridge",
+            "Whitelisted to Gemini, Claude & ChatGPT only"
+        ) {
+            openAccessibilitySettings()
+        }
+        a11yBadge = a11yRow.second
+        permCard.addView(a11yRow.first)
 
         val notifRow = createStatusRow("Foreground Service Notification", "Keeps bubble visible in shade") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -194,19 +206,120 @@ class MainActivity : AppCompatActivity() {
         }
         notifBadge = notifRow.second
         permCard.addView(notifRow.first)
+
+        permCard.addView(
+            createActionButton("ColorOS / Restricted Settings Guide", "#172554", "#3B82F6") {
+                showColorOsGuide()
+            }.apply {
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, dp(4), 0, dp(4)) }
+            }
+        )
         content.addView(permCard)
 
+        // Behavior Card
+        val settingsCard = createCard("Safety & Auto-Paste Controls")
+        settingsCard.addView(
+            createSwitchRow(
+                "Scrub secrets before handoff",
+                RelayPrefs.isScrubSecretsEnabled(this)
+            ) { checked ->
+                RelayPrefs.setScrubSecretsEnabled(this, checked)
+            }
+        )
+        settingsCard.addView(
+            createSwitchRow(
+                "Auto-paste into target app (ACTION_SET_TEXT)",
+                RelayPrefs.isAutoPasteEnabled(this)
+            ) { checked ->
+                RelayPrefs.setAutoPasteEnabled(this, checked)
+            }
+        )
+        settingsCard.addView(
+            TextView(this).apply {
+                text = "Masks common API keys, passwords, emails, and phone numbers locally. Clipboard backup stays active if an app ignores auto-paste."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(0, dp(2), 0, dp(4))
+            }
+        )
+        content.addView(settingsCard)
+
+        // Captured Context & Test Handoff Card
+        val captureCard = createCard("Last Captured Context & Test Handoff")
+        captureMetaText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#00F5D4"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        pasteStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#FBBF24"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        capturePreviewText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            maxLines = 5
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B101A"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E293B"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(10)) }
+        }
+        captureCard.addView(captureMetaText)
+        captureCard.addView(pasteStatusText)
+        captureCard.addView(capturePreviewText)
+
+        val testBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(4)) }
+        }
+        testBtnRow.addView(
+            createActionButton("Test Handoff →", "#065F46", "#10B981") {
+                showTestHandoffPicker()
+            }.apply {
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
+                    .apply { setMargins(0, 0, dp(6), 0) }
+            }
+        )
+        testBtnRow.addView(
+            createActionButton("Clear", "#1E293B", "#475569") {
+                RelayState.clearCaptured()
+                Toast.makeText(this, "Captured context cleared", Toast.LENGTH_SHORT).show()
+            }.apply {
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f)
+                    .apply { setMargins(dp(6), 0, 0, 0) }
+            }
+        )
+        captureCard.addView(testBtnRow)
+        content.addView(captureCard)
+
         // Connected AI Apps Card
-        val appsCard = createCard("Target AI Apps (Quick Launch Test)")
+        val appsCard = createCard("Target AI Apps")
         appsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         appsCard.addView(appsContainer)
         content.addView(appsCard)
 
-        // Next Milestone Info Card
-        val roadmapCard = createCard("Up Next — Milestone 2")
+        // Up Next Card
+        val roadmapCard = createCard("Up Next — Milestone 3")
         roadmapCard.addView(
             TextView(this).apply {
-                text = "Once the floating bubble launches all three apps smoothly on your phone, Milestone 2 adds opt-in Accessibility reading, secret scrubbing, and one-click auto-paste (with clipboard fallback)."
+                text = "Milestone 3 adds live draft watching (~1.5s debounce), the floating smart-router suggestion pill ('Better in Claude →'), and optional BYOK Gemini Flash-Lite compression."
                 textSize = 12.5f
                 setTextColor(Color.parseColor("#94A3B8"))
                 setLineSpacing(dp(3).toFloat(), 1f)
@@ -221,6 +334,9 @@ class MainActivity : AppCompatActivity() {
         RelayOverlayService.statusListener = {
             runOnUiThread { refreshUI() }
         }
+        RelayState.stateListener = {
+            runOnUiThread { refreshUI() }
+        }
         refreshUI()
     }
 
@@ -231,6 +347,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         RelayOverlayService.statusListener = null
+        RelayState.stateListener = null
         super.onDestroy()
     }
 
@@ -256,19 +373,101 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            Toast.makeText(
+                this,
+                "Find RelayAI under Downloaded / Installed apps. If blocked on Android 13+, allow restricted settings in App info first.",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Open Settings → Accessibility → RelayAI", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showColorOsGuide() {
+        val message = """
+            1. Tap 'Accessibility Context Bridge' above, select RelayAI, try toggling ON once, and dismiss the 'Restricted setting' popup.
+            
+            2. Open App info (long-press RelayAI icon → App info), tap '⋮' (top-right) → Allow restricted settings, then confirm with PIN/fingerprint.
+            
+            3. Return to Accessibility → Installed apps → RelayAI and turn it ON.
+            
+            4. Under App info → Battery usage, allow background activity and auto-launch so ColorOS keeps the bubble running while switching AI apps.
+        """.trimIndent()
+
+        AlertDialog.Builder(this)
+            .setTitle("ColorOS / Android 13+ Unlock")
+            .setMessage(message)
+            .setPositiveButton("Open App Info") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showTestHandoffPicker() {
+        val labels = RelayApps.targets.map { target ->
+            val installed = RelayApps.isInstalled(this, target.packageName)
+            if (installed) target.actionTitle else "${target.label} (not installed)"
+        }.toTypedArray()
+
+        val sampleText = """
+            Project: RelayAI Android handoff test.
+            Goal: Verify secret scrubbing and auto-paste into the prompt box.
+            Sample key: AIzaSyFakeTestKey123456789012345678
+            Contact: test.user@example.com | +91 9876543210
+            Next step: Confirm this arrives with personal fields redacted.
+        """.trimIndent()
+
+        AlertDialog.Builder(this)
+            .setTitle("Send Test Handoff")
+            .setItems(labels) { _, index ->
+                val target = RelayApps.targets[index]
+                RelayHandoff.execute(
+                    context = this,
+                    target = target,
+                    rawContext = sampleText,
+                    sourcePackage = null,
+                    alreadyScrubbed = false
+                )
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun refreshUI() {
         val running = RelayOverlayService.isRunning
+        val a11yEnabled = RelayHandoff.isAccessibilityEnabled(this)
+
         statusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(if (running) Color.parseColor("#00E676") else Color.parseColor("#64748B"))
+            setColor(
+                when {
+                    running && a11yEnabled -> Color.parseColor("#00E676")
+                    running -> Color.parseColor("#FBBF24")
+                    else -> Color.parseColor("#64748B")
+                }
+            )
         }
-        statusText.text = if (running) {
-            "Bubble Active — drag or tap 'R' over any AI app"
-        } else {
-            "Standby — tap Start Bubble to launch the overlay"
+        statusText.text = when {
+            running && a11yEnabled -> "Active — Bubble + Reader + Auto-Paste ready"
+            running -> "Bubble Active — Enable Accessibility for auto-read/paste"
+            else -> "Standby — tap Start Bubble to launch the overlay"
         }
 
         updateBadge(overlayBadge, Settings.canDrawOverlays(this), "Allowed", "Enable")
+        updateBadge(a11yBadge, a11yEnabled, "Enabled", "Enable")
+
         val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
@@ -276,6 +475,23 @@ class MainActivity : AppCompatActivity() {
             true
         }
         updateBadge(notifBadge, notifGranted, "Allowed", "Allow")
+
+        val captured = RelayState.lastRawScrubbedText
+        if (captured.isBlank()) {
+            captureMetaText.text = "No chat captured yet"
+            capturePreviewText.text = "Open Gemini, Claude, or ChatGPT with the bubble running, then tap 'R' → Grab or choose another AI app. You can also run Test Handoff below."
+        } else {
+            val src = RelayApps.findByPackage(RelayState.lastSourcePackage)?.label ?: "Test Sample"
+            val words = RelayHandoff.wordCount(captured)
+            val masked = RelayState.lastMaskedCount
+            captureMetaText.text = "Source: $src  •  $words words  •  $masked secret(s) masked"
+            capturePreviewText.text = if (captured.length > 360) {
+                captured.take(360) + "..."
+            } else {
+                captured
+            }
+        }
+        pasteStatusText.text = "Status: ${RelayState.lastPasteStatus}"
 
         appsContainer.removeAllViews()
         RelayApps.targets.forEach { target ->
@@ -300,7 +516,7 @@ class MainActivity : AppCompatActivity() {
     private fun createCard(title: String): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(10))
+            setPadding(dp(16), dp(14), dp(16), dp(12))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#111724"))
                 cornerRadius = dp(16).toFloat()
@@ -320,6 +536,25 @@ class MainActivity : AppCompatActivity() {
                     setPadding(0, 0, 0, dp(10))
                 }
             )
+        }
+    }
+
+    private fun createSwitchRow(
+        label: String,
+        initial: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): Switch {
+        return Switch(this).apply {
+            text = label
+            isChecked = initial
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(0, dp(6), 0, dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setOnCheckedChangeListener { _, checked -> onToggle(checked) }
         }
     }
 
