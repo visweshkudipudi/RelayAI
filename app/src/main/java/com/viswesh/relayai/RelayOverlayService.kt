@@ -132,7 +132,7 @@ class RelayOverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("RelayAI Bubble Active")
-            .setContentText("Tap 'R' to grab visible AI chat and hand off to another app")
+            .setContentText("Tap 'R', then Grab, to hand off a visible AI chat")
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setOngoing(true)
             .setContentIntent(openPending)
@@ -293,17 +293,13 @@ class RelayOverlayService : Service() {
         val autoPaste = RelayPrefs.isAutoPasteEnabled(this)
         val scrubEnabled = RelayPrefs.isScrubSecretsEnabled(this)
 
-        // Grab live text while the underlying AI app window is still active behind the non-focusable bubble.
-        val liveCapture = if (a11yEnabled) {
-            RelayAccessibilityService.instance?.captureCurrentScreenText()
+        // Find which app is on screen without reading its chat. Text is captured only by the Grab button.
+        val currentPkg = if (a11yEnabled) {
+            RelayAccessibilityService.instance?.currentPackage()
         } else {
             null
         }
-        if (liveCapture != null) {
-            RelayState.recordCapture(liveCapture.first, liveCapture.second, scrubEnabled)
-        }
 
-        val liveSourcePkg = liveCapture?.first
         val contextText = RelayState.lastRawScrubbedText
         val hasContext = contextText.isNotBlank()
         val words = RelayHandoff.wordCount(contextText)
@@ -363,10 +359,9 @@ class RelayOverlayService : Service() {
         val statusSummary = when {
             !a11yEnabled && hasContext -> "Saved: ${words}w (A11y OFF)"
             !a11yEnabled -> "Accessibility OFF — Open only"
-            liveCapture != null -> "Live: $sourceLabel • ${words}w" +
+            hasContext -> "Saved: $sourceLabel • ${words}w" +
                 if (RelayState.lastMaskedCount > 0) " • ${RelayState.lastMaskedCount} masked" else ""
-            hasContext -> "Saved: $sourceLabel • ${words}w"
-            else -> "Open an AI app to grab chat"
+            else -> "Tap Grab inside an AI app"
         }
 
         card.addView(
@@ -395,11 +390,11 @@ class RelayOverlayService : Service() {
         // AI App Handoff Rows
         RelayApps.targets.forEach { target ->
             val installed = RelayApps.isInstalled(this, target.packageName)
-            val isCurrentScreen = target.packageName == liveSourcePkg
+            val isCurrentScreen = target.packageName == currentPkg
 
             val rowSubtitle = when {
                 !installed -> "Not installed"
-                isCurrentScreen && hasContext -> "Snapshot saved (${words}w)"
+                isCurrentScreen -> "You are here"
                 hasContext && a11yEnabled && autoPaste -> "Grab & auto-paste"
                 hasContext -> "Copy prompt & open"
                 else -> target.subtitle
@@ -425,12 +420,7 @@ class RelayOverlayService : Service() {
                         return@setOnClickListener
                     }
                     if (isCurrentScreen) {
-                        val msg = if (hasContext) {
-                            "Saved ${words} words from ${target.label}"
-                        } else {
-                            "No visible chat found yet"
-                        }
-                        Toast.makeText(this@RelayOverlayService, msg, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@RelayOverlayService, "You are already in ${target.label}", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
 
