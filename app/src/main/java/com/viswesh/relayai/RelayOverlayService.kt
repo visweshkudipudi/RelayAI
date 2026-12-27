@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -27,50 +26,6 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlin.math.abs
-
-data class AiAppTarget(
-    val id: String,
-    val label: String,
-    val subtitle: String,
-    val packageName: String,
-    val accentHex: String
-)
-
-object RelayApps {
-    const val GEMINI_PKG = "com.google.android.apps.bard"
-    const val CHATGPT_PKG = "com.openai.chatgpt"
-    const val CLAUDE_PKG = "com.anthropic.claude"
-
-    val targets = listOf(
-        AiAppTarget("gemini", "Gemini", "Theory & Docs", GEMINI_PKG, "#38BDF8"),
-        AiAppTarget("claude", "Claude", "Code & Debug", CLAUDE_PKG, "#FB923C"),
-        AiAppTarget("chatgpt", "ChatGPT", "Images & Review", CHATGPT_PKG, "#34D399")
-    )
-
-    fun isInstalled(context: Context, packageName: String): Boolean {
-        return context.packageManager.getLaunchIntentForPackage(packageName) != null
-    }
-
-    fun launch(context: Context, target: AiAppTarget): Boolean {
-        val intent = context.packageManager.getLaunchIntentForPackage(target.packageName)
-        if (intent == null) {
-            Toast.makeText(context, "${target.label} is not installed", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return try {
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            Toast.makeText(
-                context,
-                "Could not open ${target.label}. Check background pop-up permission.",
-                Toast.LENGTH_LONG
-            ).show()
-            false
-        }
-    }
-}
 
 class RelayOverlayService : Service() {
 
@@ -177,7 +132,7 @@ class RelayOverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("RelayAI Bubble Active")
-            .setContentText("Tap the floating bubble to switch between Gemini, Claude, and ChatGPT")
+            .setContentText("Tap 'R' to grab visible AI chat and hand off to another app")
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setOngoing(true)
             .setContentIntent(openPending)
@@ -203,7 +158,7 @@ class RelayOverlayService : Service() {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             elevation = dp(8).toFloat()
-            contentDescription = "RelayAI quick launcher bubble"
+            contentDescription = "RelayAI handoff bubble"
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
@@ -334,7 +289,27 @@ class RelayOverlayService : Service() {
     private fun showMenu() {
         if (!isBubbleAttached) return
 
-        val menuWidth = dp(216)
+        val a11yEnabled = RelayHandoff.isAccessibilityEnabled(this)
+        val autoPaste = RelayPrefs.isAutoPasteEnabled(this)
+        val scrubEnabled = RelayPrefs.isScrubSecretsEnabled(this)
+
+        // Grab live text while the underlying AI app window is still active behind the non-focusable bubble.
+        val liveCapture = if (a11yEnabled) {
+            RelayAccessibilityService.instance?.captureCurrentScreenText()
+        } else {
+            null
+        }
+        if (liveCapture != null) {
+            RelayState.recordCapture(liveCapture.first, liveCapture.second, scrubEnabled)
+        }
+
+        val liveSourcePkg = liveCapture?.first
+        val contextText = RelayState.lastRawScrubbedText
+        val hasContext = contextText.isNotBlank()
+        val words = RelayHandoff.wordCount(contextText)
+        val sourceLabel = RelayApps.findByPackage(RelayState.lastSourcePackage)?.label ?: "Saved"
+
+        val menuWidth = dp(236)
         val bubbleSize = dp(56)
         val (screenW, screenH) = getScreenBounds()
 
@@ -362,11 +337,11 @@ class RelayOverlayService : Service() {
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), 0, dp(2), dp(8))
+            setPadding(dp(4), 0, dp(2), dp(6))
         }
         headerRow.addView(
             TextView(this).apply {
-                text = "RelayAI  •  M1"
+                text = "RelayAI  •  M2"
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#00F5D4"))
@@ -384,9 +359,52 @@ class RelayOverlayService : Service() {
         )
         card.addView(headerRow)
 
-        // Official AI App Launch Rows
+        // Capture Status Pill
+        val statusSummary = when {
+            !a11yEnabled && hasContext -> "Saved: ${words}w (A11y OFF)"
+            !a11yEnabled -> "Accessibility OFF — Open only"
+            liveCapture != null -> "Live: $sourceLabel • ${words}w" +
+                if (RelayState.lastMaskedCount > 0) " • ${RelayState.lastMaskedCount} masked" else ""
+            hasContext -> "Saved: $sourceLabel • ${words}w"
+            else -> "Open an AI app to grab chat"
+        }
+
+        card.addView(
+            TextView(this).apply {
+                text = statusSummary
+                textSize = 10.5f
+                setTextColor(
+                    Color.parseColor(
+                        if (hasContext && a11yEnabled) "#A7F3D0"
+                        else if (!a11yEnabled) "#FBBF24"
+                        else "#94A3B8"
+                    )
+                )
+                setPadding(dp(8), dp(5), dp(8), dp(5))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#162032"))
+                    cornerRadius = dp(8).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(9)) }
+            }
+        )
+
+        // AI App Handoff Rows
         RelayApps.targets.forEach { target ->
             val installed = RelayApps.isInstalled(this, target.packageName)
+            val isCurrentScreen = target.packageName == liveSourcePkg
+
+            val rowSubtitle = when {
+                !installed -> "Not installed"
+                isCurrentScreen && hasContext -> "Snapshot saved (${words}w)"
+                hasContext && a11yEnabled && autoPaste -> "Grab & auto-paste"
+                hasContext -> "Copy prompt & open"
+                else -> target.subtitle
+            }
+
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -402,7 +420,27 @@ class RelayOverlayService : Service() {
                 ).apply { setMargins(0, 0, 0, dp(8)) }
                 setOnClickListener {
                     hideMenu()
-                    RelayApps.launch(this@RelayOverlayService, target)
+                    if (!installed) {
+                        Toast.makeText(this@RelayOverlayService, "${target.label} is not installed", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    if (isCurrentScreen) {
+                        val msg = if (hasContext) {
+                            "Saved ${words} words from ${target.label}"
+                        } else {
+                            "No visible chat found yet"
+                        }
+                        Toast.makeText(this@RelayOverlayService, msg, Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+
+                    RelayHandoff.execute(
+                        context = this@RelayOverlayService,
+                        target = target,
+                        rawContext = if (hasContext) contextText else null,
+                        sourcePackage = RelayState.lastSourcePackage,
+                        alreadyScrubbed = true
+                    )
                 }
             }
 
@@ -424,15 +462,15 @@ class RelayOverlayService : Service() {
             }
             textCol.addView(
                 TextView(this).apply {
-                    text = target.label
-                    textSize = 13.5f
+                    text = if (hasContext && !isCurrentScreen) target.actionTitle else target.label
+                    textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(if (installed) Color.WHITE else Color.parseColor("#94A3B8"))
                 }
             )
             textCol.addView(
                 TextView(this).apply {
-                    text = if (installed) target.subtitle else "Not installed"
+                    text = rowSubtitle
                     textSize = 10.5f
                     setTextColor(Color.parseColor("#94A3B8"))
                 }
@@ -440,19 +478,40 @@ class RelayOverlayService : Service() {
             row.addView(textCol)
             row.addView(
                 TextView(this).apply {
-                    text = "→"
-                    textSize = 14f
+                    text = if (isCurrentScreen) "●" else "→"
+                    textSize = 13.5f
                     setTextColor(Color.parseColor(if (installed) target.accentHex else "#475569"))
                 }
             )
             card.addView(row)
         }
 
-        // Utility Footer Row (Dashboard + Hide)
+        // Footer Actions: Grab | App | Hide
         val footerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(2), 0, 0)
         }
+        footerRow.addView(
+            createMenuFooterButton("Grab", "#172554", "#93C5FD") {
+                hideMenu()
+                if (!RelayHandoff.isAccessibilityEnabled(this)) {
+                    Toast.makeText(this, "Enable Accessibility in RelayAI first", Toast.LENGTH_SHORT).show()
+                    return@createMenuFooterButton
+                }
+                val fresh = RelayAccessibilityService.instance?.captureCurrentScreenText()
+                if (fresh != null) {
+                    val res = RelayState.recordCapture(fresh.first, fresh.second, scrubEnabled)
+                    val w = RelayHandoff.wordCount(res.cleanText)
+                    val maskNote = if (res.maskedCount > 0) " (${res.maskedCount} masked)" else ""
+                    Toast.makeText(this, "Grabbed $w words$maskNote", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Open Gemini, Claude, or ChatGPT to grab chat", Toast.LENGTH_SHORT).show()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { setMargins(0, 0, dp(4), 0) }
+            }
+        )
         footerRow.addView(
             createMenuFooterButton("App", "#1E293B", "#E2E8F0") {
                 hideMenu()
@@ -462,7 +521,7 @@ class RelayOverlayService : Service() {
                 startActivity(intent)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { setMargins(0, 0, dp(6), 0) }
+                    .apply { setMargins(dp(4), 0, dp(4), 0) }
             }
         )
         footerRow.addView(
@@ -471,7 +530,7 @@ class RelayOverlayService : Service() {
                 stopSelf()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    .apply { setMargins(dp(6), 0, 0, 0) }
+                    .apply { setMargins(dp(4), 0, 0, 0) }
             }
         )
         card.addView(footerRow)
@@ -531,11 +590,11 @@ class RelayOverlayService : Service() {
     ): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor(textHex))
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(bgHex))
                 cornerRadius = dp(10).toFloat()
