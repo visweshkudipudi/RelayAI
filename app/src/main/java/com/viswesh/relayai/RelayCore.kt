@@ -103,7 +103,13 @@ object RelayApps {
     const val CHATGPT_PKG = "com.openai.chatgpt"
     const val CLAUDE_PKG = "com.anthropic.claude"
 
-    val ALLOWED_PACKAGES = setOf(GEMINI_PKG, CHATGPT_PKG, CLAUDE_PKG)
+    /** The Gemini app draws its screens inside the Google app. */
+    const val GOOGLE_APP_PKG = "com.google.android.googlequicksearchbox"
+
+    val ALLOWED_PACKAGES = setOf(GEMINI_PKG, GOOGLE_APP_PKG, CHATGPT_PKG, CLAUDE_PKG)
+
+    fun normalize(packageName: String): String =
+        if (packageName == GOOGLE_APP_PKG) GEMINI_PKG else packageName
 
     val targets = listOf(
         AiAppTarget("gemini", "Gemini", "Theory → Gemini", "Theory & Docs", GEMINI_PKG, "#38BDF8"),
@@ -150,12 +156,17 @@ object SecretScrubber {
     )
     private val bearerRegex = Regex("""(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{8,}=*""")
     private val assignmentRegex = Regex(
-        "(?i)\\b(password|passwd|pwd|secret|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token)" +
-            "(\\s*[:=]\\s*)(\"[^\"]+\"|'[^']+'|[^\\s,;]+)"
+        "(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_\\-])*" +
+            "(?:password|passwd|pwd|secret|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token))" +
+            "([\"']?\\s*[:=]\\s*)(\"[^\"]+\"|'[^']+'|[^\\s,;]+)"
+    )
+    /** Unquoted function calls and property references are code, not secrets. */
+    private val codeValueRegex = Regex(
+        """(?!eyJ)(?:[A-Za-z_][A-Za-z0-9_.]*\(.*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)"""
     )
     private val laterRules = listOf(
         Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""") to "[REDACTED_EMAIL]",
-        Regex("""(?<!\d)(?:\+91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)""") to "[REDACTED_PHONE]",
+        Regex("""(?<!\d)(?:\+91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?![A-Za-z0-9_])""") to "[REDACTED_PHONE]",
         Regex("""(?<!\w)(?:\+\d{1,3}[\s\-]?)?(?:\(\d{2,4}\)[\s\-]?|\d{3}[\s\-])\d{3}[\s\-]\d{4}(?!\w)""") to
             "[REDACTED_PHONE]"
     )
@@ -166,7 +177,8 @@ object SecretScrubber {
 
         fun replaceAll(regex: Regex, replacement: (MatchResult) -> String) {
             result = regex.replace(result) { match ->
-                if (match.value.contains("REDACTED_")) {
+                val isCode = regex === assignmentRegex && codeValueRegex.matches(match.groupValues[3])
+                if (isCode || match.value.contains("REDACTED_")) {
                     match.value
                 } else {
                     count++
@@ -352,13 +364,14 @@ object RelayHandoff {
     }
 
     /**
-     * Full handoff: scrub, optionally optimize with AI, then deliver.
+     * Full handoff: scrub, then deliver the user's text as is. AI runs only if [useAi] is true.
      * [onWorking] fires only if a network call is about to start.
      */
     fun send(
         context: Context,
         target: AiAppTarget,
         rawText: String,
+        useAi: Boolean,
         onWorking: () -> Unit = {},
         onDone: () -> Unit = {}
     ) {
@@ -379,9 +392,10 @@ object RelayHandoff {
             rawText.trim()
         }
 
-        if (!RelayPrefs.isAiOptimizeEnabled(app) || !RelayBrain.hasUsableKey(app)) {
-            RelayState.lastEngineInfo = "Local template"
-            deliver(context, target, buildPrompt(target, text))
+        if (!useAi || !RelayBrain.hasUsableKey(app)) {
+            if (useAi) Toast.makeText(app, "No API key saved. Sending your text as is", Toast.LENGTH_LONG).show()
+            RelayState.lastEngineInfo = "Your text, not rewritten"
+            deliver(context, target, text)
             onDone()
             return
         }
