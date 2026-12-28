@@ -488,14 +488,19 @@ class RelayOverlayService : Service() {
                     Toast.makeText(this, "Enable Accessibility in RelayAI first", Toast.LENGTH_SHORT).show()
                     return@createMenuFooterButton
                 }
-                val fresh = RelayAccessibilityService.instance?.captureCurrentScreenText()
+                val reader = RelayAccessibilityService.instance
+                if (reader == null) {
+                    Toast.makeText(this, "Reader not running: turn Accessibility off and on again", Toast.LENGTH_LONG).show()
+                    return@createMenuFooterButton
+                }
+                val fresh = reader.captureCurrentScreenText()
                 if (fresh != null) {
                     val res = RelayState.recordCapture(fresh.first, fresh.second, scrubEnabled)
                     val w = RelayHandoff.wordCount(res.cleanText)
                     val maskNote = if (res.maskedCount > 0) " (${res.maskedCount} masked)" else ""
                     Toast.makeText(this, "Grabbed $w words$maskNote", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "Open Gemini, Claude, or ChatGPT to grab chat", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "No visible AI chat text found", Toast.LENGTH_SHORT).show()
                 }
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
