@@ -64,8 +64,9 @@ class RelayAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg !in RelayApps.ALLOWED_PACKAGES) return
+        val rawPkg = event.packageName?.toString() ?: return
+        if (rawPkg !in RelayApps.ALLOWED_PACKAGES) return
+        val pkg = RelayApps.normalize(rawPkg)
 
         if (RelayState.pendingHandoff?.targetPackage == pkg) {
             schedulePaste()
@@ -123,9 +124,31 @@ class RelayAccessibilityService : AccessibilityService() {
     /** Package of the AI app on screen, without reading its chat. */
     fun currentPackage(): String? {
         val roots = aiRoots(mutableSetOf())
-        val pkg = roots.firstOrNull()?.packageName?.toString()
+        val pkg = roots.firstOrNull()?.packageName?.toString()?.let { RelayApps.normalize(it) }
         roots.forEach { recycle(it) }
         return pkg
+    }
+
+    private fun isGeminiScreen(): Boolean {
+        val roots = aiRoots(mutableSetOf())
+        val found = roots.any { hasGeminiMarker(it, 0, intArrayOf(0)) }
+        roots.forEach { recycle(it) }
+        return found
+    }
+
+    private fun hasGeminiMarker(node: AccessibilityNodeInfo, depth: Int, count: IntArray): Boolean {
+        if (depth > MAX_TREE_DEPTH || count[0]++ >= MAX_NODES) return false
+        val id = node.viewIdResourceName.orEmpty()
+        if (id.contains("assistant_robin") || id.contains("bard")) return true
+        val labels = listOf(node.text, node.contentDescription, node.hintText)
+        if (labels.any { it != null && it.length < 40 && it.contains("Gemini", ignoreCase = true) }) return true
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = hasGeminiMarker(child, depth + 1, count)
+            recycle(child)
+            if (found) return true
+        }
+        return false
     }
 
     // ---------- Capture ----------
@@ -136,7 +159,7 @@ class RelayAccessibilityService : AccessibilityService() {
         var failure: CaptureResult? = null
         try {
             for (root in roots) {
-                val pkg = root.packageName?.toString().orEmpty()
+                val pkg = RelayApps.normalize(root.packageName?.toString().orEmpty())
                 var walk = readTree(root, requireVisibleFlag = true)
                 // Some apps report on-screen nodes as invisible. Retry using screen bounds instead.
                 if (walk.lines.isEmpty()) walk = readTree(root, requireVisibleFlag = false)
@@ -218,6 +241,8 @@ class RelayAccessibilityService : AccessibilityService() {
             if (!source.isEditable || !source.isVisibleToUser || source.isPassword || source.isShowingHintText) {
                 return
             }
+            // Don't watch ordinary Google searches, only Gemini inside the Google app.
+            if (event.packageName?.toString() == RelayApps.GOOGLE_APP_PKG && !isGeminiScreen()) return
             draftText = source.text?.toString()?.trim().orEmpty()
             draftPackage = pkg
             mainHandler.removeCallbacks(routerRunnable)
@@ -262,7 +287,9 @@ class RelayAccessibilityService : AccessibilityService() {
         val roots = aiRoots(mutableSetOf())
         var editable: AccessibilityNodeInfo? = null
         try {
-            val root = roots.firstOrNull { it.packageName?.toString() == pending.targetPackage }
+            val root = roots.firstOrNull {
+                RelayApps.normalize(it.packageName?.toString().orEmpty()) == pending.targetPackage
+            }
             editable = root?.let { findEditable(it) }
             if (editable != null && paste(editable, pending.promptText)) {
                 RelayState.routerQuietUntilMs = System.currentTimeMillis() + 3_000L
