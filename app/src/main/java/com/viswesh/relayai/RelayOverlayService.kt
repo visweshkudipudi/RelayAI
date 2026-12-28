@@ -13,7 +13,9 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -39,6 +41,12 @@ class RelayOverlayService : Service() {
 
         @Volatile
         var statusListener: (() -> Unit)? = null
+
+        @Volatile
+        var instance: RelayOverlayService? = null
+
+        private const val CAPTURE_DELAY_MS = 150L
+        private const val PILL_TIMEOUT_MS = 10_000L
     }
 
     private lateinit var windowManager: WindowManager
@@ -47,10 +55,15 @@ class RelayOverlayService : Service() {
     private var menuView: LinearLayout? = null
     private var isBubbleAttached = false
     private var lastOutsideDismissMs = 0L
+    private var pillView: LinearLayout? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val hidePillRunnable = Runnable { hidePill() }
+    private val captureRunnable = Runnable { grabNow() }
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        instance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,7 +98,10 @@ class RelayOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
+        hidePill()
         hideMenu()
+        if (instance === this) instance = null
         if (isBubbleAttached) {
             try {
                 windowManager.removeView(bubbleView)
@@ -291,14 +307,7 @@ class RelayOverlayService : Service() {
 
         val a11yEnabled = RelayHandoff.isAccessibilityEnabled(this)
         val autoPaste = RelayPrefs.isAutoPasteEnabled(this)
-        val scrubEnabled = RelayPrefs.isScrubSecretsEnabled(this)
-
-        // Find which app is on screen without reading its chat. Text is captured only by the Grab button.
-        val currentPkg = if (a11yEnabled) {
-            RelayAccessibilityService.instance?.currentPackage()
-        } else {
-            null
-        }
+        val currentPkg = if (a11yEnabled) RelayAccessibilityService.instance?.currentPackage() else null
 
         val contextText = RelayState.lastRawScrubbedText
         val hasContext = contextText.isNotBlank()
@@ -337,7 +346,7 @@ class RelayOverlayService : Service() {
         }
         headerRow.addView(
             TextView(this).apply {
-                text = "RelayAI  •  M2"
+                text = "RelayAI  •  M3"
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#00F5D4"))
@@ -424,13 +433,7 @@ class RelayOverlayService : Service() {
                         return@setOnClickListener
                     }
 
-                    RelayHandoff.execute(
-                        context = this@RelayOverlayService,
-                        target = target,
-                        rawContext = if (hasContext) contextText else null,
-                        sourcePackage = RelayState.lastSourcePackage,
-                        alreadyScrubbed = true
-                    )
+                    sendWithPill(target, contextText)
                 }
             }
 
@@ -484,24 +487,9 @@ class RelayOverlayService : Service() {
         footerRow.addView(
             createMenuFooterButton("Grab", "#172554", "#93C5FD") {
                 hideMenu()
-                if (!RelayHandoff.isAccessibilityEnabled(this)) {
-                    Toast.makeText(this, "Enable Accessibility in RelayAI first", Toast.LENGTH_SHORT).show()
-                    return@createMenuFooterButton
-                }
-                val reader = RelayAccessibilityService.instance
-                if (reader == null) {
-                    Toast.makeText(this, "Reader not running: turn Accessibility off and on again", Toast.LENGTH_LONG).show()
-                    return@createMenuFooterButton
-                }
-                val fresh = reader.captureCurrentScreenText()
-                if (fresh != null) {
-                    val res = RelayState.recordCapture(fresh.first, fresh.second, scrubEnabled)
-                    val w = RelayHandoff.wordCount(res.cleanText)
-                    val maskNote = if (res.maskedCount > 0) " (${res.maskedCount} masked)" else ""
-                    Toast.makeText(this, "Grabbed $w words$maskNote", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "No visible AI chat text found", Toast.LENGTH_SHORT).show()
-                }
+                // Let the menu window close before reading the screen.
+                mainHandler.removeCallbacks(captureRunnable)
+                mainHandler.postDelayed(captureRunnable, CAPTURE_DELAY_MS)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     .apply { setMargins(0, 0, dp(4), 0) }
@@ -564,6 +552,118 @@ class RelayOverlayService : Service() {
         try {
             windowManager.addView(card, menuParams)
             menuView = card
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun grabNow() {
+        if (!RelayHandoff.isAccessibilityEnabled(this)) {
+            toast("Enable Accessibility in RelayAI first")
+            return
+        }
+        val reader = RelayAccessibilityService.instance
+        if (reader == null) {
+            toast("Reader not running. Toggle RelayAI OFF then ON in Accessibility")
+            return
+        }
+        when (val result = reader.captureCurrentScreenText()) {
+            is CaptureResult.Ok -> {
+                val saved = RelayState.recordCapture(
+                    result.packageName,
+                    result.text,
+                    RelayPrefs.isScrubSecretsEnabled(this)
+                )
+                val masked = if (saved.maskedCount > 0) " (${saved.maskedCount} masked)" else ""
+                toast("Grabbed ${RelayHandoff.wordCount(saved.cleanText)} words$masked")
+            }
+            else -> toast(result.failureMessage())
+        }
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun sendWithPill(target: AiAppTarget, text: String) {
+        RelayHandoff.send(
+            context = this,
+            target = target,
+            rawText = text,
+            onWorking = { showPill("Finding best output for ${target.label}...", target.accentHex, null, null) },
+            onDone = { if (instance === this) hidePill() }
+        )
+    }
+
+    fun showRouterPill(suggestion: RouteSuggestion, draft: String) {
+        if (!isBubbleAttached || menuView != null || RelayBrain.isBusy) return
+        showPill(
+            "Better in ${suggestion.target.label} →  ${suggestion.reason}",
+            suggestion.target.accentHex,
+            onTap = {
+                hidePill()
+                sendWithPill(suggestion.target, draft)
+            },
+            autoHideMs = PILL_TIMEOUT_MS
+        )
+    }
+
+    private fun showPill(message: String, accentHex: String, onTap: (() -> Unit)?, autoHideMs: Long?) {
+        hidePill()
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            elevation = dp(10).toFloat()
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F0111724"))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.parseColor(accentHex))
+            }
+        }
+        pill.addView(
+            TextView(this).apply {
+                text = message
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                maxWidth = dp(270)
+                if (onTap != null) setOnClickListener { onTap() }
+            }
+        )
+        pill.addView(
+            TextView(this).apply {
+                text = "✕"
+                textSize = 14f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(dp(12), dp(4), dp(8), dp(4))
+                setOnClickListener { hidePill() }
+            }
+        )
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(56)
+        }
+        try {
+            windowManager.addView(pill, params)
+            pillView = pill
+        } catch (_: Exception) {
+            return
+        }
+        if (autoHideMs != null) mainHandler.postDelayed(hidePillRunnable, autoHideMs)
+    }
+
+    private fun hidePill() {
+        mainHandler.removeCallbacks(hidePillRunnable)
+        val current = pillView ?: return
+        pillView = null
+        try {
+            windowManager.removeView(current)
         } catch (_: Exception) {
         }
     }
