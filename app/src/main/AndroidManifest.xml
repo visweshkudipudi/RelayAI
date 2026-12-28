@@ -9,6 +9,7 @@
 
     <queries>
         <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
     </queries>
@@ -19,7 +20,7 @@
         android:label="RelayAI"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.AppCompat.NoActionBar">
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
 
         <activity
             android:name=".MainActivity"
