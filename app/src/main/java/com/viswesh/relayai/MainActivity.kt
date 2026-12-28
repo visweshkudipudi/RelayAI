@@ -54,11 +54,11 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = false
+        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !RelayTheme.isDark(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#070A10"))
+            setBackgroundColor(RelayTheme.bg(this@MainActivity))
             setPadding(dp(18), dp(18), dp(18), dp(18))
         }
 
@@ -94,9 +94,9 @@ class MainActivity : AppCompatActivity() {
         headerRow.addView(
             TextView(this).apply {
                 text = "RelayAI"
-                textSize = 28f
+                textSize = 34f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(RelayTheme.text(this@MainActivity))
             }
         )
         headerRow.addView(
@@ -104,12 +104,12 @@ class MainActivity : AppCompatActivity() {
                 text = "M3 DUAL AI"
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#00F5D4"))
+                setTextColor(RelayTheme.accent(this@MainActivity))
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#11262E"))
+                    setColor(RelayTheme.row(this@MainActivity))
                     cornerRadius = 999f
-                    setStroke(dp(1), Color.parseColor("#00F5D4"))
+                    setStroke(dp(1), RelayTheme.accent(this@MainActivity))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             TextView(this).apply {
                 text = "Reads visible chat strictly inside Gemini, Claude, and ChatGPT, scrubs secrets locally, and auto-pastes into the target app with clipboard backup."
                 textSize = 13f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(RelayTheme.subtext(this@MainActivity))
                 setPadding(0, 0, 0, dp(16))
             }
         )
@@ -134,9 +134,9 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E131F"))
+                setColor(RelayTheme.card(this@MainActivity))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E293B"))
+                setStroke(dp(1), RelayTheme.stroke(this@MainActivity))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -150,7 +150,7 @@ class MainActivity : AppCompatActivity() {
         }
         statusText = TextView(this).apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(RelayTheme.text(this@MainActivity))
         }
         statusRow.addView(statusDot)
         statusRow.addView(statusText)
@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(16)) }
         }
-        val btnStart = createActionButton("▶  Start Bubble", "#7C3AED", "#A78BFA") {
+        val btnStart = createActionButton("▶  Start Bubble", true) {
             if (!Settings.canDrawOverlays(this)) {
                 Toast.makeText(this, "Enable Display Over Other Apps first", Toast.LENGTH_SHORT).show()
                 openOverlayPermission()
@@ -176,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
                 .apply { setMargins(0, 0, dp(6), 0) }
         }
-        val btnStop = createActionButton("■  Stop", "#161E2E", "#334155") {
+        val btnStop = createActionButton("■  Stop", false) {
             stopService(Intent(this, RelayOverlayService::class.java))
             refreshUI()
         }.apply {
@@ -219,7 +219,7 @@ class MainActivity : AppCompatActivity() {
         permCard.addView(notifRow.first)
 
         permCard.addView(
-            createActionButton("ColorOS / Restricted Settings Guide", "#172554", "#3B82F6") {
+            createActionButton("ColorOS / Restricted Settings Guide", false) {
                 showColorOsGuide()
             }.apply {
                 textSize = 12.5f
@@ -236,7 +236,7 @@ class MainActivity : AppCompatActivity() {
         // Behavior Card
         val settingsCard = createCard("Smart Router & Safety Controls")
         settingsCard.addView(
-            createSwitchRow("AI optimization", RelayPrefs.isAiOptimizeEnabled(this)) { checked ->
+            createSwitchRow("Offer “Generate best prompt”", RelayPrefs.isAiOptimizeEnabled(this)) { checked ->
                 RelayPrefs.setAiOptimizeEnabled(this, checked)
             }
         )
@@ -265,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             TextView(this).apply {
                 text = "Masks common API keys, passwords, emails, and phone numbers locally. Text sent to Gemini or Groq is always scrubbed, even with the switch off."
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(RelayTheme.subtext(this@MainActivity))
                 setPadding(0, dp(2), 0, dp(4))
             }
         )
@@ -276,23 +276,23 @@ class MainActivity : AppCompatActivity() {
         captureMetaText = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#00F5D4"))
+            setTextColor(RelayTheme.accent(this@MainActivity))
             setPadding(0, 0, 0, dp(4))
         }
         pasteStatusText = TextView(this).apply {
             textSize = 11.5f
-            setTextColor(Color.parseColor("#FBBF24"))
+            setTextColor(RelayTheme.warn(this@MainActivity))
             setPadding(0, 0, 0, dp(8))
         }
         capturePreviewText = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(RelayTheme.text(this@MainActivity))
             maxLines = 5
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0B101A"))
+                setColor(RelayTheme.row(this@MainActivity))
                 cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E293B"))
+                setStroke(dp(1), RelayTheme.stroke(this@MainActivity))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -301,7 +301,7 @@ class MainActivity : AppCompatActivity() {
         }
         engineInfoText = TextView(this).apply {
             textSize = 11.5f
-            setTextColor(Color.parseColor("#A78BFA"))
+            setTextColor(RelayTheme.accent(this@MainActivity))
             setPadding(0, 0, 0, dp(4))
         }
         captureCard.addView(engineInfoText)
@@ -317,7 +317,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { setMargins(0, 0, 0, dp(4)) }
         }
         testBtnRow.addView(
-            createActionButton("Test Handoff →", "#065F46", "#10B981") {
+            createActionButton("Test Handoff →", false) {
                 showTestHandoffPicker()
             }.apply {
                 textSize = 13f
@@ -326,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         testBtnRow.addView(
-            createActionButton("Clear", "#1E293B", "#475569") {
+            createActionButton("Clear", false) {
                 RelayState.clearCaptured()
                 Toast.makeText(this, "Captured context cleared", Toast.LENGTH_SHORT).show()
             }.apply {
@@ -457,12 +457,22 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Send Test Handoff")
             .setItems(labels) { _, index ->
                 val target = RelayApps.targets[index]
-                RelayHandoff.send(
+                fun go(useAi: Boolean) = RelayHandoff.send(
                     context = this,
                     target = target,
                     rawText = sampleText,
+                    useAi = useAi,
                     onWorking = { toast("Finding best output for ${target.label}...") }
                 )
+                if (!RelayPrefs.isAiOptimizeEnabled(this)) {
+                    go(false)
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("How should this be sent?")
+                        .setPositiveButton("Generate best prompt") { _, _ -> go(true) }
+                        .setNegativeButton("Send my text") { _, _ -> go(false) }
+                        .show()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -476,9 +486,9 @@ class MainActivity : AppCompatActivity() {
             shape = GradientDrawable.OVAL
             setColor(
                 when {
-                    running && a11yEnabled -> Color.parseColor("#00E676")
-                    running -> Color.parseColor("#FBBF24")
-                    else -> Color.parseColor("#64748B")
+                    running && a11yEnabled -> RelayTheme.success(this@MainActivity)
+                    running -> RelayTheme.warn(this@MainActivity)
+                    else -> RelayTheme.subtext(this@MainActivity)
                 }
             )
         }
@@ -531,9 +541,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBadge(badge: TextView, active: Boolean, yesLabel: String, noLabel: String) {
         badge.text = if (active) yesLabel else noLabel
-        badge.setTextColor(Color.parseColor(if (active) "#00E676" else "#FBBF24"))
+        badge.setTextColor(if (active) RelayTheme.success(this@MainActivity) else RelayTheme.warn(this@MainActivity))
         badge.background = GradientDrawable().apply {
-            setColor(Color.parseColor(if (active) "#0B291E" else "#2B210B"))
+            setColor(if (active) RelayTheme.successBg(this@MainActivity) else RelayTheme.warnBg(this@MainActivity))
             cornerRadius = 999f
         }
     }
@@ -543,9 +553,9 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#111724"))
+                setColor(RelayTheme.card(this@MainActivity))
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E293B"))
+                setStroke(dp(1), RelayTheme.stroke(this@MainActivity))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -557,7 +567,7 @@ class MainActivity : AppCompatActivity() {
                     text = title
                     textSize = 14f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.parseColor("#A78BFA"))
+                    setTextColor(RelayTheme.accent(this@MainActivity))
                     setPadding(0, 0, 0, dp(10))
                 }
             )
@@ -572,7 +582,7 @@ class MainActivity : AppCompatActivity() {
         return Switch(this).apply {
             text = label
             isChecked = initial
-            setTextColor(Color.WHITE)
+            setTextColor(RelayTheme.text(this@MainActivity))
             textSize = 13f
             setPadding(0, dp(6), 0, dp(10))
             layoutParams = LinearLayout.LayoutParams(
@@ -621,15 +631,15 @@ class MainActivity : AppCompatActivity() {
 
         keyStatusText = TextView(this).apply {
             textSize = 11.5f
-            setTextColor(Color.parseColor("#00F5D4"))
+            setTextColor(RelayTheme.accent(this@MainActivity))
             setPadding(0, 0, 0, dp(8))
         }
         card.addView(keyStatusText)
         updateKeyStatus()
 
-        card.addView(fullWidthButton("Save Keys", "#7C3AED", "#A78BFA") { saveKeys() })
-        card.addView(fullWidthButton("Test Best Output", "#065F46", "#10B981") { testBestOutput() })
-        card.addView(fullWidthButton("Remove Saved Keys", "#1E293B", "#475569") {
+        card.addView(fullWidthButton("Save Keys", true) { saveKeys() })
+        card.addView(fullWidthButton("Test Best Output", false) { testBestOutput() })
+        card.addView(fullWidthButton("Remove Saved Keys", false) {
             KeyVault.clearAll(this)
             updateKeyStatus()
             toast("Saved keys removed")
@@ -638,11 +648,11 @@ class MainActivity : AppCompatActivity() {
         testResultText = TextView(this).apply {
             text = "The winning test prompt appears here."
             textSize = 12f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(RelayTheme.text(this@MainActivity))
             setTextIsSelectable(true)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E131F"))
+                setColor(RelayTheme.card(this@MainActivity))
                 cornerRadius = dp(10).toFloat()
             }
         }
@@ -652,7 +662,7 @@ class MainActivity : AppCompatActivity() {
                 text = "Privacy: secrets are scrubbed before sending. Gemini Free Tier prompts are used to " +
                     "improve Google's products, so don't send anything private."
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#FBBF24"))
+                setTextColor(RelayTheme.warn(this@MainActivity))
                 setPadding(0, dp(8), 0, 0)
             }
         )
@@ -698,9 +708,9 @@ class MainActivity : AppCompatActivity() {
         val selected = RelayPrefs.engineMode(this)
         modeChips.forEach { (mode, chip) ->
             val active = mode == selected
-            chip.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
+            chip.setTextColor(if (active) RelayTheme.onAccent(this@MainActivity) else RelayTheme.subtext(this@MainActivity))
             chip.background = GradientDrawable().apply {
-                setColor(Color.parseColor(if (active) "#7C3AED" else "#182132"))
+                setColor(if (active) RelayTheme.accent(this@MainActivity) else RelayTheme.row(this@MainActivity))
                 cornerRadius = 999f
             }
         }
@@ -715,10 +725,10 @@ class MainActivity : AppCompatActivity() {
         return TextView(this).apply {
             text = label
             textSize = 11.5f
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(RelayTheme.text(this@MainActivity))
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#182132"))
+                setColor(RelayTheme.row(this@MainActivity))
                 cornerRadius = 999f
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -742,16 +752,16 @@ class MainActivity : AppCompatActivity() {
             hint = hintText
             textSize = 13f
             isSingleLine = true
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(RelayTheme.text(this@MainActivity))
+            setHintTextColor(RelayTheme.subtext(this@MainActivity))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         }
     }
 
-    private fun fullWidthButton(label: String, bgHex: String, strokeHex: String, onClick: () -> Unit): Button {
-        return createActionButton(label, bgHex, strokeHex, onClick).apply {
+    private fun fullWidthButton(label: String, primary: Boolean, onClick: () -> Unit): Button {
+        return createActionButton(label, primary, onClick).apply {
             textSize = 13f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -774,7 +784,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#182132"))
+                setColor(RelayTheme.row(this@MainActivity))
                 cornerRadius = dp(12).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -793,14 +803,14 @@ class MainActivity : AppCompatActivity() {
                 text = title
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(RelayTheme.text(this@MainActivity))
             }
         )
         textCol.addView(
             TextView(this).apply {
                 text = subtitle
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(RelayTheme.subtext(this@MainActivity))
             }
         )
 
@@ -816,22 +826,17 @@ class MainActivity : AppCompatActivity() {
         return row to badge
     }
 
-    private fun createActionButton(
-        label: String,
-        bgHex: String,
-        strokeHex: String,
-        onClick: () -> Unit
-    ): Button {
+    private fun createActionButton(label: String, primary: Boolean, onClick: () -> Unit): Button {
         return Button(this).apply {
             text = label
             isAllCaps = false
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            stateListAnimator = null
+            setTextColor(if (primary) RelayTheme.onAccent(context) else RelayTheme.accent(context))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.parseColor(strokeHex))
+                setColor(if (primary) RelayTheme.accent(context) else RelayTheme.row(context))
+                cornerRadius = 999f
             }
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { onClick() }
