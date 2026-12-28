@@ -9,10 +9,13 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -38,6 +41,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var capturePreviewText: TextView
     private lateinit var pasteStatusText: TextView
     private lateinit var appsContainer: LinearLayout
+    private lateinit var geminiKeyInput: EditText
+    private lateinit var geminiModelInput: EditText
+    private lateinit var groqKeyInput: EditText
+    private lateinit var groqModelInput: EditText
+    private lateinit var keyStatusText: TextView
+    private lateinit var testResultText: TextView
+    private lateinit var engineInfoText: TextView
+    private val modeChips = mutableMapOf<EngineMode, TextView>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         )
         headerRow.addView(
             TextView(this).apply {
-                text = "M2 BRIDGE"
+                text = "M3 DUAL AI"
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor("#00F5D4"))
@@ -220,8 +231,20 @@ class MainActivity : AppCompatActivity() {
         )
         content.addView(permCard)
 
+        content.addView(createEngineCard())
+
         // Behavior Card
-        val settingsCard = createCard("Safety & Auto-Paste Controls")
+        val settingsCard = createCard("Smart Router & Safety Controls")
+        settingsCard.addView(
+            createSwitchRow("AI optimization", RelayPrefs.isAiOptimizeEnabled(this)) { checked ->
+                RelayPrefs.setAiOptimizeEnabled(this, checked)
+            }
+        )
+        settingsCard.addView(
+            createSwitchRow("Smart Router pill (needs bubble)", RelayPrefs.isRouterEnabled(this)) { checked ->
+                RelayPrefs.setRouterEnabled(this, checked)
+            }
+        )
         settingsCard.addView(
             createSwitchRow(
                 "Scrub secrets before handoff",
@@ -240,7 +263,7 @@ class MainActivity : AppCompatActivity() {
         )
         settingsCard.addView(
             TextView(this).apply {
-                text = "Masks common API keys, passwords, emails, and phone numbers locally. Clipboard backup stays active if an app ignores auto-paste."
+                text = "Masks common API keys, passwords, emails, and phone numbers locally. Text sent to Gemini or Groq is always scrubbed, even with the switch off."
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#94A3B8"))
                 setPadding(0, dp(2), 0, dp(4))
@@ -276,6 +299,12 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(10)) }
         }
+        engineInfoText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#A78BFA"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        captureCard.addView(engineInfoText)
         captureCard.addView(captureMetaText)
         captureCard.addView(pasteStatusText)
         captureCard.addView(capturePreviewText)
@@ -315,26 +344,11 @@ class MainActivity : AppCompatActivity() {
         appsCard.addView(appsContainer)
         content.addView(appsCard)
 
-        // Up Next Card
-        val roadmapCard = createCard("Up Next — Milestone 3")
-        roadmapCard.addView(
-            TextView(this).apply {
-                text = "Milestone 3 adds live draft watching (~1.5s debounce), the floating smart-router suggestion pill ('Better in Claude →'), and optional BYOK Gemini Flash-Lite compression."
-                textSize = 12.5f
-                setTextColor(Color.parseColor("#94A3B8"))
-                setLineSpacing(dp(3).toFloat(), 1f)
-            }
-        )
-        content.addView(roadmapCard)
-
         scroll.addView(content)
         root.addView(scroll)
         setContentView(root)
 
         RelayOverlayService.statusListener = {
-            runOnUiThread { refreshUI() }
-        }
-        RelayState.stateListener = {
             runOnUiThread { refreshUI() }
         }
         refreshUI()
@@ -345,9 +359,19 @@ class MainActivity : AppCompatActivity() {
         refreshUI()
     }
 
+    override fun onStart() {
+        super.onStart()
+        RelayState.stateListener = { refreshUI() }
+        refreshUI()
+    }
+
+    override fun onStop() {
+        RelayState.stateListener = null
+        super.onStop()
+    }
+
     override fun onDestroy() {
         RelayOverlayService.statusListener = null
-        RelayState.stateListener = null
         super.onDestroy()
     }
 
@@ -433,12 +457,11 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Send Test Handoff")
             .setItems(labels) { _, index ->
                 val target = RelayApps.targets[index]
-                RelayHandoff.execute(
+                RelayHandoff.send(
                     context = this,
                     target = target,
-                    rawContext = sampleText,
-                    sourcePackage = null,
-                    alreadyScrubbed = false
+                    rawText = sampleText,
+                    onWorking = { toast("Finding best output for ${target.label}...") }
                 )
             }
             .setNegativeButton("Cancel", null)
@@ -475,6 +498,8 @@ class MainActivity : AppCompatActivity() {
             true
         }
         updateBadge(notifBadge, notifGranted, "Allowed", "Allow")
+
+        engineInfoText.text = RelayState.lastEngineInfo.ifEmpty { "Engine: not used yet" }
 
         val captured = RelayState.lastRawScrubbedText
         if (captured.isBlank()) {
@@ -556,6 +581,187 @@ class MainActivity : AppCompatActivity() {
             )
             setOnCheckedChangeListener { _, checked -> onToggle(checked) }
         }
+    }
+
+    // ---------- Dual-AI engine ----------
+
+    private fun createEngineCard(): LinearLayout {
+        val card = createCard("Dual-AI Engine")
+
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        EngineMode.values().forEach { mode ->
+            val chip = createChip(mode.label) {
+                RelayPrefs.setEngineMode(this, mode)
+                updateModeChips()
+            }
+            modeChips[mode] = chip
+            chips.addView(chip)
+        }
+        card.addView(scrollRow(chips))
+        updateModeChips()
+
+        geminiKeyInput = createInput("Gemini API key (leave blank to keep)", secret = true)
+        geminiModelInput = createInput("Gemini model ID", secret = false).apply {
+            setText(RelayPrefs.geminiModel(this@MainActivity))
+        }
+        groqKeyInput = createInput("Groq API key (leave blank to keep)", secret = true)
+        groqModelInput = createInput("Groq model ID", secret = false).apply {
+            setText(RelayPrefs.groqModel(this@MainActivity))
+        }
+        card.addView(geminiKeyInput)
+        card.addView(geminiModelInput)
+        card.addView(groqKeyInput)
+        card.addView(groqModelInput)
+
+        val presets = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(RelayPrefs.DEFAULT_GROQ_MODEL, "qwen/qwen3.8-27b", "openai/gpt-oss-20b").forEach { model ->
+            presets.addView(createChip(model) { groqModelInput.setText(model) })
+        }
+        card.addView(scrollRow(presets))
+
+        keyStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#00F5D4"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        card.addView(keyStatusText)
+        updateKeyStatus()
+
+        card.addView(fullWidthButton("Save Keys", "#7C3AED", "#A78BFA") { saveKeys() })
+        card.addView(fullWidthButton("Test Best Output", "#065F46", "#10B981") { testBestOutput() })
+        card.addView(fullWidthButton("Remove Saved Keys", "#1E293B", "#475569") {
+            KeyVault.clearAll(this)
+            updateKeyStatus()
+            toast("Saved keys removed")
+        })
+
+        testResultText = TextView(this).apply {
+            text = "The winning test prompt appears here."
+            textSize = 12f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextIsSelectable(true)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0E131F"))
+                cornerRadius = dp(10).toFloat()
+            }
+        }
+        card.addView(testResultText)
+        card.addView(
+            TextView(this).apply {
+                text = "Privacy: secrets are scrubbed before sending. Gemini Free Tier prompts are used to " +
+                    "improve Google's products, so don't send anything private."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#FBBF24"))
+                setPadding(0, dp(8), 0, 0)
+            }
+        )
+        return card
+    }
+
+    private fun saveKeys(): Boolean {
+        val geminiModel = geminiModelInput.text.toString().trim().removePrefix("models/")
+            .ifEmpty { RelayPrefs.DEFAULT_GEMINI_MODEL }
+        val groqModel = groqModelInput.text.toString().trim().ifEmpty { RelayPrefs.DEFAULT_GROQ_MODEL }
+        if (!RelayBrain.isValidModelId(geminiModel) || !RelayBrain.isValidModelId(groqModel)) {
+            toast("Model ID has invalid characters")
+            return false
+        }
+        RelayPrefs.setModels(this, geminiModel, groqModel)
+
+        var ok = true
+        listOf(Provider.GEMINI to geminiKeyInput, Provider.GROQ to groqKeyInput).forEach { (provider, input) ->
+            val key = input.text.toString().trim()
+            if (key.isNotEmpty()) {
+                if (KeyVault.save(this, provider, key)) input.setText("") else ok = false
+            }
+        }
+        updateKeyStatus()
+        toast(if (ok) "Saved" else "Keystore failed. Key was not saved")
+        return ok
+    }
+
+    private fun testBestOutput() {
+        if (!saveKeys()) return
+        val sample = "Bro naa Kotlin app lo MainActivity.kt line 42 daggara NullPointerException vastundi, " +
+            "button click chesthe crash avtundi. minSdk 28. api_key=abc123secretvalue. Fix cheppu please."
+        val target = RelayApps.targets.first { it.id == "claude" }
+        val started = RelayBrain.optimizeAsync(this, target, sample) { result ->
+            if (isFinishing || isDestroyed) return@optimizeAsync
+            val note = if (result.note.isEmpty()) "" else "\n\n${result.note}"
+            testResultText.text = "${result.info}\n\n${result.prompt}$note"
+        }
+        testResultText.text = if (started) "Finding best output..." else "A request is already running."
+    }
+
+    private fun updateModeChips() {
+        val selected = RelayPrefs.engineMode(this)
+        modeChips.forEach { (mode, chip) ->
+            val active = mode == selected
+            chip.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
+            chip.background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#7C3AED" else "#182132"))
+                cornerRadius = 999f
+            }
+        }
+    }
+
+    private fun updateKeyStatus() {
+        fun state(provider: Provider) = if (KeyVault.load(this, provider) != null) "saved ✓" else "not set"
+        keyStatusText.text = "Gemini key: ${state(Provider.GEMINI)}  •  Groq key: ${state(Provider.GROQ)}"
+    }
+
+    private fun createChip(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#182132"))
+                cornerRadius = 999f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(6), 0) }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun scrollRow(row: LinearLayout): HorizontalScrollView {
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(8))
+            addView(row)
+        }
+    }
+
+    private fun createInput(hintText: String, secret: Boolean): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            textSize = 13f
+            isSingleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+    }
+
+    private fun fullWidthButton(label: String, bgHex: String, strokeHex: String, onClick: () -> Unit): Button {
+        return createActionButton(label, bgHex, strokeHex, onClick).apply {
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(8)) }
+        }
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun createStatusRow(
