@@ -56,6 +56,7 @@ class RelayOverlayService : Service() {
     private var isBubbleAttached = false
     private var lastOutsideDismissMs = 0L
     private var pillView: LinearLayout? = null
+    private var choiceOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hidePillRunnable = Runnable { hidePill() }
     private val captureRunnable = Runnable { grabNow() }
@@ -171,19 +172,13 @@ class RelayOverlayService : Service() {
             text = "R"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(RelayTheme.onAccent(this@RelayOverlayService))
             gravity = Gravity.CENTER
             elevation = dp(8).toFloat()
             contentDescription = "RelayAI handoff bubble"
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(
-                    Color.parseColor("#7C3AED"),
-                    Color.parseColor("#0EA5E9")
-                )
-            ).apply {
+            background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), Color.parseColor("#00F5D4"))
+                setColor(RelayTheme.accent(this@RelayOverlayService))
             }
         }
 
@@ -323,9 +318,9 @@ class RelayOverlayService : Service() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             elevation = dp(12).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F00E1420"))
+                setColor(RelayTheme.card(this@RelayOverlayService))
                 cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#334155"))
+                setStroke(dp(1), RelayTheme.stroke(this@RelayOverlayService))
             }
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
@@ -349,7 +344,7 @@ class RelayOverlayService : Service() {
                 text = "RelayAI  •  M3"
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#00F5D4"))
+                setTextColor(RelayTheme.accent(this@RelayOverlayService))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
@@ -357,7 +352,7 @@ class RelayOverlayService : Service() {
             TextView(this).apply {
                 text = "✕"
                 textSize = 14f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(RelayTheme.subtext(this@RelayOverlayService))
                 setPadding(dp(10), dp(2), dp(6), dp(2))
                 setOnClickListener { hideMenu() }
             }
@@ -378,15 +373,13 @@ class RelayOverlayService : Service() {
                 text = statusSummary
                 textSize = 10.5f
                 setTextColor(
-                    Color.parseColor(
-                        if (hasContext && a11yEnabled) "#A7F3D0"
-                        else if (!a11yEnabled) "#FBBF24"
-                        else "#94A3B8"
-                    )
+                    if (hasContext && a11yEnabled) RelayTheme.success(this@RelayOverlayService)
+                    else if (!a11yEnabled) RelayTheme.warn(this@RelayOverlayService)
+                    else RelayTheme.subtext(this@RelayOverlayService)
                 )
                 setPadding(dp(8), dp(5), dp(8), dp(5))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#162032"))
+                    setColor(RelayTheme.row(this@RelayOverlayService))
                     cornerRadius = dp(8).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
@@ -404,8 +397,9 @@ class RelayOverlayService : Service() {
             val rowSubtitle = when {
                 !installed -> "Not installed"
                 isCurrentScreen -> "You are here"
-                hasContext && a11yEnabled && autoPaste -> "Grab & auto-paste"
-                hasContext -> "Copy prompt & open"
+                currentPkg != null -> "Grab this chat, then choose"
+                hasContext && autoPaste -> "Send saved text"
+                hasContext -> "Copy saved text & open"
                 else -> target.subtitle
             }
 
@@ -414,9 +408,9 @@ class RelayOverlayService : Service() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(10), dp(10), dp(10))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#162032"))
+                    setColor(RelayTheme.row(this@RelayOverlayService))
                     cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor(if (installed) target.accentHex else "#334155"))
+                    setStroke(dp(1), RelayTheme.stroke(this@RelayOverlayService))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -433,7 +427,7 @@ class RelayOverlayService : Service() {
                         return@setOnClickListener
                     }
 
-                    sendWithPill(target, contextText)
+                    handoffFromMenu(target, currentPkg != null, contextText)
                 }
             }
 
@@ -441,7 +435,7 @@ class RelayOverlayService : Service() {
                 View(this).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(Color.parseColor(if (installed) target.accentHex else "#475569"))
+                        setColor(if (installed) Color.parseColor(target.accentHex) else RelayTheme.stroke(this@RelayOverlayService))
                     }
                     layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
                         setMargins(0, 0, dp(10), 0)
@@ -458,14 +452,14 @@ class RelayOverlayService : Service() {
                     text = if (hasContext && !isCurrentScreen) target.actionTitle else target.label
                     textSize = 13f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(if (installed) Color.WHITE else Color.parseColor("#94A3B8"))
+                    setTextColor(if (installed) RelayTheme.text(this@RelayOverlayService) else RelayTheme.subtext(this@RelayOverlayService))
                 }
             )
             textCol.addView(
                 TextView(this).apply {
                     text = rowSubtitle
                     textSize = 10.5f
-                    setTextColor(Color.parseColor("#94A3B8"))
+                    setTextColor(RelayTheme.subtext(this@RelayOverlayService))
                 }
             )
             row.addView(textCol)
@@ -473,7 +467,7 @@ class RelayOverlayService : Service() {
                 TextView(this).apply {
                     text = if (isCurrentScreen) "●" else "→"
                     textSize = 13.5f
-                    setTextColor(Color.parseColor(if (installed) target.accentHex else "#475569"))
+                    setTextColor(if (installed) Color.parseColor(target.accentHex) else RelayTheme.stroke(this@RelayOverlayService))
                 }
             )
             card.addView(row)
@@ -485,7 +479,7 @@ class RelayOverlayService : Service() {
             setPadding(0, dp(2), 0, 0)
         }
         footerRow.addView(
-            createMenuFooterButton("Grab", "#172554", "#93C5FD") {
+            createMenuFooterButton("Grab") {
                 hideMenu()
                 // Let the menu window close before reading the screen.
                 mainHandler.removeCallbacks(captureRunnable)
@@ -496,7 +490,7 @@ class RelayOverlayService : Service() {
             }
         )
         footerRow.addView(
-            createMenuFooterButton("App", "#1E293B", "#E2E8F0") {
+            createMenuFooterButton("App") {
                 hideMenu()
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -508,7 +502,7 @@ class RelayOverlayService : Service() {
             }
         )
         footerRow.addView(
-            createMenuFooterButton("Hide", "#2A1520", "#FDA4AF") {
+            createMenuFooterButton("Hide") {
                 hideMenu()
                 stopSelf()
             }.apply {
@@ -584,25 +578,104 @@ class RelayOverlayService : Service() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
-    private fun sendWithPill(target: AiAppTarget, text: String) {
+    /** Inside an AI app, always grab fresh text so an old chat is never sent by mistake. */
+    private fun handoffFromMenu(target: AiAppTarget, inAiApp: Boolean, savedText: String) {
+        if (!inAiApp) {
+            if (savedText.isBlank()) RelayApps.launch(this, target) else showChoice(target, savedText)
+            return
+        }
+        mainHandler.postDelayed({
+            val result = RelayAccessibilityService.instance?.captureCurrentScreenText()
+            if (result is CaptureResult.Ok) {
+                val saved = RelayState.recordCapture(
+                    result.packageName,
+                    result.text,
+                    RelayPrefs.isScrubSecretsEnabled(this)
+                )
+                showChoice(target, saved.cleanText)
+            } else {
+                toast(result?.failureMessage() ?: "Reader not running. Toggle Accessibility OFF then ON")
+            }
+        }, CAPTURE_DELAY_MS)
+    }
+
+    private fun showChoice(target: AiAppTarget, text: String) {
+        if (!RelayPrefs.isAiOptimizeEnabled(this)) {
+            send(target, text, false)
+            return
+        }
+        hidePill()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            elevation = dp(10).toFloat()
+            background = GradientDrawable().apply {
+                setColor(RelayTheme.card(this@RelayOverlayService))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), RelayTheme.stroke(this@RelayOverlayService))
+            }
+        }
+        card.addView(TextView(this).apply {
+            this.text = "Send to ${target.label}"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(RelayTheme.text(this@RelayOverlayService))
+        })
+        card.addView(TextView(this).apply {
+            this.text = text.takeLast(160)
+            textSize = 11.5f
+            maxLines = 3
+            setTextColor(RelayTheme.subtext(this@RelayOverlayService))
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        fun option(label: String, onClick: () -> Unit) {
+            card.addView(createMenuFooterButton(label, onClick).apply {
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(6)) }
+            })
+        }
+        option("✨ Generate best prompt") { hidePill(); send(target, text, true) }
+        option("Send my text") { hidePill(); send(target, text, false) }
+        option("Cancel") { hidePill() }
+
+        val params = WindowManager.LayoutParams(
+            dp(280),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(56)
+        }
+        try {
+            windowManager.addView(card, params)
+            pillView = card
+            choiceOpen = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun send(target: AiAppTarget, text: String, useAi: Boolean) {
         RelayHandoff.send(
             context = this,
             target = target,
             rawText = text,
+            useAi = useAi,
             onWorking = { showPill("Finding best output for ${target.label}...", target.accentHex, null, null) },
             onDone = { if (instance === this) hidePill() }
         )
     }
 
     fun showRouterPill(suggestion: RouteSuggestion, draft: String) {
-        if (!isBubbleAttached || menuView != null || RelayBrain.isBusy) return
+        if (!isBubbleAttached || menuView != null || choiceOpen || RelayBrain.isBusy) return
         showPill(
             "Better in ${suggestion.target.label} →  ${suggestion.reason}",
             suggestion.target.accentHex,
-            onTap = {
-                hidePill()
-                sendWithPill(suggestion.target, draft)
-            },
+            onTap = { showChoice(suggestion.target, draft) },
             autoHideMs = PILL_TIMEOUT_MS
         )
     }
@@ -615,7 +688,7 @@ class RelayOverlayService : Service() {
             setPadding(dp(14), dp(8), dp(8), dp(8))
             elevation = dp(10).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F0111724"))
+                setColor(RelayTheme.card(this@RelayOverlayService))
                 cornerRadius = dp(24).toFloat()
                 setStroke(dp(1), Color.parseColor(accentHex))
             }
@@ -625,7 +698,7 @@ class RelayOverlayService : Service() {
                 text = message
                 textSize = 12.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
+                setTextColor(RelayTheme.text(this@RelayOverlayService))
                 maxWidth = dp(270)
                 if (onTap != null) setOnClickListener { onTap() }
             }
@@ -634,7 +707,7 @@ class RelayOverlayService : Service() {
             TextView(this).apply {
                 text = "✕"
                 textSize = 14f
-                setTextColor(Color.parseColor("#94A3B8"))
+                setTextColor(RelayTheme.subtext(this@RelayOverlayService))
                 setPadding(dp(12), dp(4), dp(8), dp(4))
                 setOnClickListener { hidePill() }
             }
@@ -662,6 +735,7 @@ class RelayOverlayService : Service() {
         mainHandler.removeCallbacks(hidePillRunnable)
         val current = pillView ?: return
         pillView = null
+        choiceOpen = false
         try {
             windowManager.removeView(current)
         } catch (_: Exception) {
@@ -677,22 +751,17 @@ class RelayOverlayService : Service() {
         }
     }
 
-    private fun createMenuFooterButton(
-        label: String,
-        bgHex: String,
-        textHex: String,
-        onClick: () -> Unit
-    ): TextView {
+    private fun createMenuFooterButton(label: String, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor(textHex))
+            setTextColor(RelayTheme.accent(this@RelayOverlayService))
             setPadding(dp(6), dp(8), dp(6), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(10).toFloat()
+                setColor(RelayTheme.row(this@RelayOverlayService))
+                cornerRadius = 999f
             }
             setOnClickListener { onClick() }
         }
