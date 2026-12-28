@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 
 class RelayAccessibilityService : AccessibilityService() {
@@ -77,28 +78,47 @@ class RelayAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun currentPackage(): String? {
-        val root = try {
+    // Tapping the RelayAI overlay can make it the "active" window, so search all
+    // visible app windows for an AI app instead of trusting rootInActiveWindow.
+    private fun findAiRoot(expectedPackage: String? = null): AccessibilityNodeInfo? {
+        fun matches(node: AccessibilityNodeInfo): Boolean {
+            val pkg = node.packageName?.toString() ?: return false
+            return pkg in RelayApps.ALLOWED_PACKAGES &&
+                (expectedPackage == null || pkg == expectedPackage)
+        }
+
+        try {
+            for (window in windows) {
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = window.root ?: continue
+                if (matches(root)) return root
+                safeRecycle(root)
+            }
+        } catch (_: Exception) {
+        }
+
+        val active = try {
             rootInActiveWindow
         } catch (_: Exception) {
             null
         } ?: return null
+        if (matches(active)) return active
+        safeRecycle(active)
+        return null
+    }
+
+    fun currentPackage(): String? {
+        val root = findAiRoot() ?: return null
         val pkg = root.packageName?.toString()
         safeRecycle(root)
         return pkg
     }
 
     fun captureCurrentScreenText(expectedPackage: String? = null): Pair<String, String>? {
-        val root = try {
-            rootInActiveWindow
-        } catch (_: Exception) {
-            null
-        } ?: return null
+        val root = findAiRoot(expectedPackage) ?: return null
 
         return try {
             val rootPkg = root.packageName?.toString() ?: return null
-            if (rootPkg !in RelayApps.ALLOWED_PACKAGES) return null
-            if (expectedPackage != null && rootPkg != expectedPackage) return null
 
             val lines = mutableListOf<String>()
             val seenLongLines = HashSet<String>()
@@ -175,11 +195,7 @@ class RelayAccessibilityService : AccessibilityService() {
             return
         }
 
-        val root = try {
-            rootInActiveWindow
-        } catch (_: Exception) {
-            null
-        }
+        val root = findAiRoot(pending.targetPackage)
 
         if (root == null) {
             scheduleNextRetry()
@@ -188,12 +204,6 @@ class RelayAccessibilityService : AccessibilityService() {
 
         var editable: AccessibilityNodeInfo? = null
         try {
-            val rootPkg = root.packageName?.toString()
-            if (rootPkg != pending.targetPackage) {
-                scheduleNextRetry()
-                return
-            }
-
             editable = findBestEditableNode(root)
             if (editable == null) {
                 scheduleNextRetry()
