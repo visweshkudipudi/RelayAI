@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.widget.Toast
@@ -18,10 +20,7 @@ data class AiAppTarget(
     val accentHex: String
 )
 
-data class ScrubResult(
-    val cleanText: String,
-    val maskedCount: Int
-)
+data class ScrubResult(val cleanText: String, val maskedCount: Int)
 
 data class PendingHandoff(
     val targetPackage: String,
@@ -30,32 +29,71 @@ data class PendingHandoff(
     val expiresAtMs: Long
 )
 
+sealed class CaptureResult {
+    data class Ok(val packageName: String, val text: String) : CaptureResult()
+    data class WrongWindow(val seenPackages: List<String>) : CaptureResult()
+    data class NoText(val packageName: String, val nodesVisited: Int) : CaptureResult()
+    object NoWindow : CaptureResult()
+
+    fun failureMessage(): String = when (this) {
+        is Ok -> ""
+        is WrongWindow -> "No AI app window. Saw: ${seenPackages.joinToString().ifEmpty { "nothing" }}"
+        is NoText -> "No readable text in ${RelayApps.findByPackage(packageName)?.label ?: packageName} " +
+            "($nodesVisited nodes checked)"
+        NoWindow -> "Android returned no window. Toggle RelayAI OFF then ON in Accessibility"
+    }
+}
+
 object RelayPrefs {
     private const val PREFS_NAME = "relayai_prefs"
     private const val KEY_SCRUB_SECRETS = "scrub_secrets_enabled"
     private const val KEY_AUTO_PASTE = "auto_paste_enabled"
+    private const val KEY_AI_OPTIMIZE = "ai_optimize_enabled"
+    private const val KEY_ROUTER = "router_pill_enabled"
+    private const val KEY_ENGINE_MODE = "engine_mode"
+    private const val KEY_GEMINI_MODEL = "gemini_model"
+    private const val KEY_GROQ_MODEL = "groq_model"
 
-    fun isScrubSecretsEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SCRUB_SECRETS, true)
-    }
+    const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+    const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
-    fun setScrubSecretsEnabled(context: Context, enabled: Boolean) {
+    private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_SCRUB_SECRETS, enabled)
-            .apply()
+
+    private fun getFlag(context: Context, key: String) = prefs(context).getBoolean(key, true)
+
+    private fun setFlag(context: Context, key: String, value: Boolean) {
+        prefs(context).edit().putBoolean(key, value).apply()
     }
 
-    fun isAutoPasteEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AUTO_PASTE, true)
+    fun isScrubSecretsEnabled(context: Context) = getFlag(context, KEY_SCRUB_SECRETS)
+    fun setScrubSecretsEnabled(context: Context, value: Boolean) = setFlag(context, KEY_SCRUB_SECRETS, value)
+    fun isAutoPasteEnabled(context: Context) = getFlag(context, KEY_AUTO_PASTE)
+    fun setAutoPasteEnabled(context: Context, value: Boolean) = setFlag(context, KEY_AUTO_PASTE, value)
+    fun isAiOptimizeEnabled(context: Context) = getFlag(context, KEY_AI_OPTIMIZE)
+    fun setAiOptimizeEnabled(context: Context, value: Boolean) = setFlag(context, KEY_AI_OPTIMIZE, value)
+    fun isRouterEnabled(context: Context) = getFlag(context, KEY_ROUTER)
+    fun setRouterEnabled(context: Context, value: Boolean) = setFlag(context, KEY_ROUTER, value)
+
+    fun engineMode(context: Context): EngineMode {
+        val saved = prefs(context).getString(KEY_ENGINE_MODE, null)
+        return EngineMode.values().firstOrNull { it.name == saved } ?: EngineMode.BEST_BOTH
     }
 
-    fun setAutoPasteEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_AUTO_PASTE, enabled)
+    fun setEngineMode(context: Context, mode: EngineMode) {
+        prefs(context).edit().putString(KEY_ENGINE_MODE, mode.name).apply()
+    }
+
+    fun geminiModel(context: Context): String =
+        prefs(context).getString(KEY_GEMINI_MODEL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_GEMINI_MODEL
+
+    fun groqModel(context: Context): String =
+        prefs(context).getString(KEY_GROQ_MODEL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_GROQ_MODEL
+
+    fun setModels(context: Context, gemini: String, groq: String) {
+        prefs(context).edit()
+            .putString(KEY_GEMINI_MODEL, gemini)
+            .putString(KEY_GROQ_MODEL, groq)
             .apply()
     }
 }
@@ -68,40 +106,16 @@ object RelayApps {
     val ALLOWED_PACKAGES = setOf(GEMINI_PKG, CHATGPT_PKG, CLAUDE_PKG)
 
     val targets = listOf(
-        AiAppTarget(
-            id = "gemini",
-            label = "Gemini",
-            actionTitle = "Theory → Gemini",
-            subtitle = "Theory & Docs",
-            packageName = GEMINI_PKG,
-            accentHex = "#38BDF8"
-        ),
-        AiAppTarget(
-            id = "claude",
-            label = "Claude",
-            actionTitle = "Code → Claude",
-            subtitle = "Code & Debug",
-            packageName = CLAUDE_PKG,
-            accentHex = "#FB923C"
-        ),
-        AiAppTarget(
-            id = "chatgpt",
-            label = "ChatGPT",
-            actionTitle = "Image → ChatGPT",
-            subtitle = "Images & Review",
-            packageName = CHATGPT_PKG,
-            accentHex = "#34D399"
-        )
+        AiAppTarget("gemini", "Gemini", "Theory → Gemini", "Theory & Docs", GEMINI_PKG, "#38BDF8"),
+        AiAppTarget("claude", "Claude", "Code → Claude", "Code & Debug", CLAUDE_PKG, "#FB923C"),
+        AiAppTarget("chatgpt", "ChatGPT", "Image → ChatGPT", "Images & Review", CHATGPT_PKG, "#34D399")
     )
 
-    fun findByPackage(packageName: String?): AiAppTarget? {
-        if (packageName.isNullOrBlank()) return null
-        return targets.firstOrNull { it.packageName == packageName }
-    }
+    fun findByPackage(packageName: String?): AiAppTarget? =
+        targets.firstOrNull { it.packageName == packageName }
 
-    fun isInstalled(context: Context, packageName: String): Boolean {
-        return context.packageManager.getLaunchIntentForPackage(packageName) != null
-    }
+    fun isInstalled(context: Context, packageName: String): Boolean =
+        context.packageManager.getLaunchIntentForPackage(packageName) != null
 
     fun launch(context: Context, target: AiAppTarget): Boolean {
         val intent = context.packageManager.getLaunchIntentForPackage(target.packageName)
@@ -125,120 +139,133 @@ object RelayApps {
 }
 
 object SecretScrubber {
-    private val googleKeyRegex = Regex("""AIza[0-9A-Za-z\-_]{20,}""")
-    private val anthropicKeyRegex = Regex("""sk-ant-[A-Za-z0-9\-_]{16,}""")
-    private val genericSkKeyRegex = Regex("""sk-[A-Za-z0-9\-_]{20,}""")
-    private val groqKeyRegex = Regex("""gsk_[A-Za-z0-9]{20,}""")
-    private val githubClassicRegex = Regex("""gh[pousr]_[A-Za-z0-9]{20,}""")
-    private val githubPatRegex = Regex("""github_pat_[A-Za-z0-9_]{20,}""")
-    private val bearerRegex = Regex("""(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*""")
-    private val assignmentRegex = Regex(
-        "(?i)\\b(password|passwd|pwd|secret|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token)(\\s*[:=]\\s*)(\"[^\"]+\"|'[^']+'|[^\\s,;]+)"
+    private val keyRules = listOf(
+        Regex("""AIza[0-9A-Za-z\-_]{20,}""") to "[REDACTED_GOOGLE_KEY]",
+        Regex("""AQ\.[0-9A-Za-z\-_]{20,}""") to "[REDACTED_GOOGLE_KEY]",
+        Regex("""sk-ant-[A-Za-z0-9\-_]{16,}""") to "[REDACTED_ANTHROPIC_KEY]",
+        Regex("""sk-[A-Za-z0-9\-_]{20,}""") to "[REDACTED_API_KEY]",
+        Regex("""gsk_[A-Za-z0-9]{20,}""") to "[REDACTED_GROQ_KEY]",
+        Regex("""gh[pousr]_[A-Za-z0-9]{20,}""") to "[REDACTED_GITHUB_TOKEN]",
+        Regex("""github_pat_[A-Za-z0-9_]{20,}""") to "[REDACTED_GITHUB_TOKEN]"
     )
-    private val emailRegex = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
-    private val indianPhoneRegex = Regex("""(?<!\d)(?:\+91[\s\-]?)?[6-9]\d{9}(?!\d)""")
-    private val formattedPhoneRegex = Regex(
-        """(?<!\w)(?:\+\d{1,3}[\s\-]?)?(?:\(\d{2,4}\)[\s\-]?|\d{3,5}[\s\-])\d{3,4}[\s\-]?\d{3,4}(?!\w)"""
+    private val bearerRegex = Regex("""(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{8,}=*""")
+    private val assignmentRegex = Regex(
+        "(?i)\\b(password|passwd|pwd|secret|api[_\\-]?key|access[_\\-]?token|auth[_\\-]?token)" +
+            "(\\s*[:=]\\s*)(\"[^\"]+\"|'[^']+'|[^\\s,;]+)"
+    )
+    private val laterRules = listOf(
+        Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""") to "[REDACTED_EMAIL]",
+        Regex("""(?<!\d)(?:\+91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)""") to "[REDACTED_PHONE]",
+        Regex("""(?<!\w)(?:\+\d{1,3}[\s\-]?)?(?:\(\d{2,4}\)[\s\-]?|\d{3}[\s\-])\d{3}[\s\-]\d{4}(?!\w)""") to
+            "[REDACTED_PHONE]"
     )
 
     fun scrub(input: String): ScrubResult {
         var result = input
         var count = 0
 
-        fun maskAll(regex: Regex, placeholder: String) {
+        fun replaceAll(regex: Regex, replacement: (MatchResult) -> String) {
             result = regex.replace(result) { match ->
                 if (match.value.contains("REDACTED_")) {
                     match.value
                 } else {
                     count++
-                    placeholder
+                    replacement(match)
                 }
             }
         }
 
-        maskAll(googleKeyRegex, "[REDACTED_GOOGLE_KEY]")
-        maskAll(anthropicKeyRegex, "[REDACTED_ANTHROPIC_KEY]")
-        maskAll(genericSkKeyRegex, "[REDACTED_API_KEY]")
-        maskAll(groqKeyRegex, "[REDACTED_GROQ_KEY]")
-        maskAll(githubClassicRegex, "[REDACTED_GITHUB_TOKEN]")
-        maskAll(githubPatRegex, "[REDACTED_GITHUB_TOKEN]")
+        keyRules.forEach { (regex, tag) -> replaceAll(regex) { tag } }
+        replaceAll(bearerRegex) { "Bearer [REDACTED_TOKEN]" }
+        replaceAll(assignmentRegex) { "${it.groupValues[1]}${it.groupValues[2]}[REDACTED_SECRET]" }
+        laterRules.forEach { (regex, tag) -> replaceAll(regex) { tag } }
 
-        result = bearerRegex.replace(result) { match ->
-            if (match.value.contains("REDACTED_")) {
-                match.value
-            } else {
-                count++
-                "Bearer [REDACTED_TOKEN]"
-            }
-        }
+        return ScrubResult(result, count)
+    }
+}
 
-        result = assignmentRegex.replace(result) { match ->
-            val value = match.groupValues[3]
-            if (value.contains("REDACTED_")) {
-                match.value
-            } else {
-                count++
-                "${match.groupValues[1]}${match.groupValues[2]}[REDACTED_SECRET]"
-            }
-        }
+data class RouteSuggestion(val target: AiAppTarget, val reason: String, val score: Int)
 
-        maskAll(emailRegex, "[REDACTED_EMAIL]")
-        maskAll(indianPhoneRegex, "[REDACTED_PHONE]")
-        maskAll(formattedPhoneRegex, "[REDACTED_PHONE]")
+object RelayRouter {
+    private class Rule(val targetId: String, val reason: String, strong: List<String>, soft: List<String>) {
+        val strongRegex = strong.map { wordRegex(it) }
+        val softRegex = soft.map { wordRegex(it) }
 
-        return ScrubResult(cleanText = result, maskedCount = count)
+        fun score(text: String): Int =
+            strongRegex.count { it.containsMatchIn(text) } * 2 + softRegex.count { it.containsMatchIn(text) }
+
+        private fun wordRegex(term: String) =
+            Regex("(?<![a-z0-9])" + Regex.escape(term) + "s?(?![a-z0-9])")
+    }
+
+    private val rules = listOf(
+        Rule(
+            "claude", "Better for code & debugging",
+            listOf("code", "debug", "stack trace", "kotlin", "python", "turbo c", "c program", "gradle",
+                "compile error", "exception", "segmentation fault"),
+            listOf("error", "function", "bug", "class", "crash", "program")
+        ),
+        Rule(
+            "chatgpt", "Better for images & visuals",
+            listOf("image", "poster", "logo", "draw", "infographic", "flowchart image", "illustration"),
+            listOf("diagram", "visual", "flowchart", "picture", "banner")
+        ),
+        Rule(
+            "gemini", "Better for theory & notes",
+            listOf("explain", "theory", "syllabus", "10-mark", "10 mark", "5-mark", "5 mark", "exam", "pdf"),
+            listOf("summary", "note", "define", "concept")
+        )
+    )
+
+    fun suggest(draft: String, currentPackage: String): RouteSuggestion? {
+        val text = draft.lowercase()
+        val current = RelayApps.findByPackage(currentPackage) ?: return null
+        val scores = rules.map { it to it.score(text) }
+        val best = scores.maxByOrNull { it.second } ?: return null
+        val currentScore = scores.firstOrNull { it.first.targetId == current.id }?.second ?: 0
+        if (best.first.targetId == current.id || best.second < 2 || best.second <= currentScore) return null
+        val target = RelayApps.targets.first { it.id == best.first.targetId }
+        return RouteSuggestion(target, best.first.reason, best.second)
     }
 }
 
 object RelayState {
     private const val MAX_CACHE_CHARS = 12_000
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    @Volatile var activeAiPackage: String? = null
     @Volatile var lastSourcePackage: String? = null
     @Volatile var lastRawScrubbedText: String = ""
     @Volatile var lastFormattedPrompt: String = ""
+    @Volatile var lastEngineInfo: String = ""
     @Volatile var lastMaskedCount: Int = 0
-    @Volatile var lastCapturedAtMs: Long = 0L
     @Volatile var lastPasteStatus: String = "No handoff sent yet"
     @Volatile var pendingHandoff: PendingHandoff? = null
+    @Volatile var routerQuietUntilMs: Long = 0L
     @Volatile var stateListener: (() -> Unit)? = null
 
     fun notifyChanged() {
-        stateListener?.invoke()
+        mainHandler.post { stateListener?.invoke() }
     }
 
-    fun recordCapture(
-        sourcePkg: String?,
-        rawText: String,
-        scrubEnabled: Boolean
-    ): ScrubResult {
+    fun recordCapture(sourcePkg: String?, rawText: String, scrubEnabled: Boolean): ScrubResult {
+        // Scrub first, then trim, so a key is never cut in half before it can be matched.
         val trimmed = rawText.trim()
-        val bounded = if (trimmed.length > MAX_CACHE_CHARS) {
-            trimmed.takeLast(MAX_CACHE_CHARS)
-        } else {
-            trimmed
-        }
-
-        val scrubResult = if (scrubEnabled) {
-            SecretScrubber.scrub(bounded)
-        } else {
-            ScrubResult(cleanText = bounded, maskedCount = 0)
-        }
-
+        val scrubbed = if (scrubEnabled) SecretScrubber.scrub(trimmed) else ScrubResult(trimmed, 0)
+        val bounded = scrubbed.cleanText.takeLast(MAX_CACHE_CHARS)
         lastSourcePackage = sourcePkg
-        lastRawScrubbedText = scrubResult.cleanText
-        lastMaskedCount = scrubResult.maskedCount
-        lastCapturedAtMs = System.currentTimeMillis()
+        lastRawScrubbedText = bounded
+        lastMaskedCount = scrubbed.maskedCount
+        lastEngineInfo = ""
         notifyChanged()
-        return scrubResult
+        return ScrubResult(bounded, scrubbed.maskedCount)
     }
 
     fun clearCaptured() {
         lastSourcePackage = null
         lastRawScrubbedText = ""
         lastFormattedPrompt = ""
+        lastEngineInfo = ""
         lastMaskedCount = 0
-        lastCapturedAtMs = 0L
         pendingHandoff = null
         lastPasteStatus = "Cleared"
         notifyChanged()
@@ -248,39 +275,31 @@ object RelayState {
 object RelayHandoff {
     private const val MAX_PASTE_CONTEXT_CHARS = 6_000
     private const val PENDING_TTL_MS = 12_000L
+    private const val ROUTER_QUIET_MS = 3_000L
 
     fun isAccessibilityEnabled(context: Context): Boolean {
-        val enabledServices = Settings.Secure.getString(
+        val enabled = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
-
         val expected = ComponentName(context, RelayAccessibilityService::class.java)
-        val splitter = TextUtils.SimpleStringSplitter(':')
-        splitter.setString(enabledServices)
-        while (splitter.hasNext()) {
-            val componentName = ComponentName.unflattenFromString(splitter.next())
-            if (componentName == expected) return true
-        }
-        return false
+        return TextUtils.split(enabled, ":").any { ComponentName.unflattenFromString(it) == expected }
     }
 
     fun copyToClipboard(context: Context, text: String): Boolean {
         return try {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("RelayAI Handoff", text))
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            manager.setPrimaryClip(ClipData.newPlainText("RelayAI Handoff", text))
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    fun wordCount(text: String): Int {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return 0
-        return trimmed.split(Regex("""\s+""")).count { it.isNotEmpty() }
-    }
+    fun wordCount(text: String): Int =
+        text.trim().split(Regex("""\s+""")).count { it.isNotEmpty() }
 
+    /** Local template, used when AI optimization is off or unavailable. */
     fun buildPrompt(target: AiAppTarget, scrubbedContext: String): String {
         val trimmed = scrubbedContext.trim()
         val bounded = if (trimmed.length > MAX_PASTE_CONTEXT_CHARS) {
@@ -288,83 +307,95 @@ object RelayHandoff {
         } else {
             trimmed
         }
-
         val instruction = when (target.id) {
-            "claude" -> "Continue from the context below and give the required code directly (complete, clean, and ready to run). Keep explanations brief unless essential."
-            "chatgpt" -> "Based on the context below, create a clear visual concept or image matching all key details, layout, and labels."
-            else -> "Based on the context below, explain the theory and key concepts clearly step by step in simple language."
+            "claude" -> "Continue from the context below and give the required code directly " +
+                "(complete, clean, and ready to run). Keep explanations brief unless essential."
+            "chatgpt" -> "Based on the context below, create a clear visual concept or image " +
+                "matching all key details, layout, and labels."
+            else -> "Based on the context below, explain the theory and key concepts clearly " +
+                "step by step in simple language."
         }
-
         return "$instruction\n\n--- Context ---\n$bounded"
     }
 
-    fun execute(
-        context: Context,
-        target: AiAppTarget,
-        rawContext: String?,
-        sourcePackage: String?,
-        alreadyScrubbed: Boolean = false
-    ): Boolean {
-        if (!RelayApps.isInstalled(context, target.packageName)) {
-            Toast.makeText(context, "${target.label} is not installed", Toast.LENGTH_SHORT).show()
-            return false
-        }
-
-        if (rawContext.isNullOrBlank()) {
-            RelayState.pendingHandoff = null
-            RelayState.lastPasteStatus = "Opened ${target.label} (no context captured yet)"
-            RelayState.notifyChanged()
-            Toast.makeText(context, "Opened ${target.label} — no captured text yet", Toast.LENGTH_SHORT).show()
-            return RelayApps.launch(context, target)
-        }
-
-        val scrubbedContext = if (alreadyScrubbed) {
-            rawContext.trim()
-        } else {
-            val scrubEnabled = RelayPrefs.isScrubSecretsEnabled(context)
-            RelayState.recordCapture(sourcePackage, rawContext, scrubEnabled).cleanText
-        }
-
-        val prompt = buildPrompt(target, scrubbedContext)
+    /** Copies the final prompt, opens the target and queues auto-paste. Call on the main thread. */
+    fun deliver(context: Context, target: AiAppTarget, prompt: String): Boolean {
         RelayState.lastFormattedPrompt = prompt
-
+        RelayState.routerQuietUntilMs = System.currentTimeMillis() + ROUTER_QUIET_MS
         val copied = copyToClipboard(context, prompt)
-        val shouldAutoPaste = RelayPrefs.isAutoPasteEnabled(context) && isAccessibilityEnabled(context)
+        val autoPaste = RelayPrefs.isAutoPasteEnabled(context) &&
+            isAccessibilityEnabled(context) &&
+            RelayAccessibilityService.instance != null
 
-        if (shouldAutoPaste) {
-            RelayState.pendingHandoff = PendingHandoff(
-                targetPackage = target.packageName,
-                targetLabel = target.label,
-                promptText = prompt,
-                expiresAtMs = System.currentTimeMillis() + PENDING_TTL_MS
-            )
-            RelayState.lastPasteStatus = "Opening ${target.label} to auto-paste..."
+        RelayState.pendingHandoff = if (autoPaste) {
+            PendingHandoff(target.packageName, target.label, prompt, System.currentTimeMillis() + PENDING_TTL_MS)
         } else {
-            RelayState.pendingHandoff = null
-            RelayState.lastPasteStatus = if (copied) {
-                "Copied for ${target.label} — tap Paste"
-            } else {
-                "Opened ${target.label} (enable Accessibility for auto-paste)"
-            }
+            null
         }
+        val status = when {
+            autoPaste -> "Opening ${target.label} to auto-paste..."
+            copied -> "Copied for ${target.label}. Tap Paste"
+            else -> "Could not copy the prompt"
+        }
+        RelayState.lastPasteStatus = status
 
-        RelayState.notifyChanged()
-        val launched = RelayApps.launch(context, target)
-        if (!launched) {
+        if (!RelayApps.launch(context, target)) {
             RelayState.pendingHandoff = null
             RelayState.lastPasteStatus = "Failed to open ${target.label}"
             RelayState.notifyChanged()
             return false
         }
-
-        val toastMsg = if (shouldAutoPaste) {
-            "Sending context to ${target.label}..."
-        } else if (copied) {
-            "Copied for ${target.label} — tap Paste"
-        } else {
-            "Opened ${target.label}"
-        }
-        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+        if (autoPaste) RelayAccessibilityService.instance?.schedulePaste()
+        RelayState.notifyChanged()
+        Toast.makeText(context, status, Toast.LENGTH_SHORT).show()
         return true
+    }
+
+    /**
+     * Full handoff: scrub, optionally optimize with AI, then deliver.
+     * [onWorking] fires only if a network call is about to start.
+     */
+    fun send(
+        context: Context,
+        target: AiAppTarget,
+        rawText: String,
+        onWorking: () -> Unit = {},
+        onDone: () -> Unit = {}
+    ) {
+        if (!RelayApps.isInstalled(context, target.packageName)) {
+            Toast.makeText(context, "${target.label} is not installed", Toast.LENGTH_SHORT).show()
+            onDone()
+            return
+        }
+        if (rawText.isBlank()) {
+            RelayApps.launch(context, target)
+            onDone()
+            return
+        }
+        val app = context.applicationContext
+        val text = if (RelayPrefs.isScrubSecretsEnabled(app)) {
+            SecretScrubber.scrub(rawText.trim()).cleanText
+        } else {
+            rawText.trim()
+        }
+
+        if (!RelayPrefs.isAiOptimizeEnabled(app) || !RelayBrain.hasUsableKey(app)) {
+            RelayState.lastEngineInfo = "Local template"
+            deliver(context, target, buildPrompt(target, text))
+            onDone()
+            return
+        }
+
+        val started = RelayBrain.optimizeAsync(app, target, text) { result ->
+            RelayState.lastEngineInfo = result.info
+            if (result.note.isNotEmpty()) Toast.makeText(app, result.note, Toast.LENGTH_LONG).show()
+            deliver(app, target, result.prompt)
+            onDone()
+        }
+        if (started) {
+            onWorking()
+        } else {
+            Toast.makeText(app, "Still working on the previous request", Toast.LENGTH_SHORT).show()
+        }
     }
 }
