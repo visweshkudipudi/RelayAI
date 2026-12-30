@@ -100,7 +100,7 @@ class RelayAccessibilityService : AccessibilityService() {
                 val root = window.root ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
                 seen.add(pkg)
-                if (pkg in RelayApps.ALLOWED_PACKAGES) result.add(root) else recycle(root)
+                if (isAiScreen(root, pkg)) result.add(root) else recycle(root)
             }
             all.forEach { recycle(it) }
         } catch (_: Exception) {
@@ -115,10 +115,16 @@ class RelayAccessibilityService : AccessibilityService() {
             if (active != null) {
                 val pkg = active.packageName?.toString().orEmpty()
                 seen.add(pkg)
-                if (pkg in RelayApps.ALLOWED_PACKAGES) result.add(active) else recycle(active)
+                if (isAiScreen(active, pkg)) result.add(active) else recycle(active)
             }
         }
         return result
+    }
+
+    /** The Google app also shows Search and news, so only its Gemini screens count. */
+    private fun isAiScreen(root: AccessibilityNodeInfo, pkg: String): Boolean {
+        if (pkg !in RelayApps.ALLOWED_PACKAGES) return false
+        return pkg != RelayApps.GOOGLE_APP_PKG || hasGeminiMarker(root, 0, intArrayOf(0))
     }
 
     /** Package of the AI app on screen, without reading its chat. */
@@ -129,18 +135,11 @@ class RelayAccessibilityService : AccessibilityService() {
         return pkg
     }
 
-    private fun isGeminiScreen(): Boolean {
-        val roots = aiRoots(mutableSetOf())
-        val found = roots.any { hasGeminiMarker(it, 0, intArrayOf(0)) }
-        roots.forEach { recycle(it) }
-        return found
-    }
-
     private fun hasGeminiMarker(node: AccessibilityNodeInfo, depth: Int, count: IntArray): Boolean {
         if (depth > MAX_TREE_DEPTH || count[0]++ >= MAX_NODES) return false
         val id = node.viewIdResourceName.orEmpty()
         if (id.contains("assistant_robin") || id.contains("bard")) return true
-        val labels = listOf(node.text, node.contentDescription, node.hintText)
+        val labels = listOf(if (node.isEditable) null else node.text, node.contentDescription, node.hintText)
         if (labels.any { it != null && it.length < 40 && it.contains("Gemini", ignoreCase = true) }) return true
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -241,8 +240,6 @@ class RelayAccessibilityService : AccessibilityService() {
             if (!source.isEditable || !source.isVisibleToUser || source.isPassword || source.isShowingHintText) {
                 return
             }
-            // Don't watch ordinary Google searches, only Gemini inside the Google app.
-            if (event.packageName?.toString() == RelayApps.GOOGLE_APP_PKG && !isGeminiScreen()) return
             draftText = source.text?.toString()?.trim().orEmpty()
             draftPackage = pkg
             mainHandler.removeCallbacks(routerRunnable)
